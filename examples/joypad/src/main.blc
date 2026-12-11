@@ -1,0 +1,51 @@
+// joypad: 十字キーで「@」を動かし、A ボタンで色を変える。
+//
+// 見どころ
+//   - joy.held でボタンが押されているかを調べる(戻り値は bool)
+//   - 前のフレームの状態を覚えておき、「押した瞬間」を自分で判定する
+//   - 画面端で止めるための範囲チェック
+
+use ppu, joy
+
+const u8 MIN_X = 1
+const u8 MAX_X = 30
+const u8 MIN_Y = 1
+const u8 MAX_Y = 26
+
+zp u8   px
+zp u8   py
+zp bool a_was_down
+zp u8   palette
+
+fn move_cursor() {
+  // 消してから動かして描き直す
+  ppu.print(px, py, " ")
+  if joy.held(0, joy.LEFT)  && px > MIN_X { px -= 1 }
+  if joy.held(0, joy.RIGHT) && px < MAX_X { px += 1 }
+  if joy.held(0, joy.UP)    && py > MIN_Y { py -= 1 }
+  if joy.held(0, joy.DOWN)  && py < MAX_Y { py += 1 }
+  ppu.print(px, py, "@")
+}
+
+fn check_a_button() {
+  bool down = joy.held(0, joy.A)
+  if down && !a_was_down {
+    // 押した瞬間だけ反応する
+    palette = (palette + 1) & 7
+    ppu.print(2, 27, "PALETTE CHANGED")
+  }
+  a_was_down = down
+}
+
+fn main() {
+  px = 16
+  py = 13
+  ppu.mode(0)
+  ppu.print(2, 1, "MOVE: D-PAD   COLOR: A")
+  ppu.screen_on()
+  loop {
+    wait_vblank()
+    move_cursor()
+    check_a_button()
+  }
+}

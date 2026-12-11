@@ -1,0 +1,9 @@
+[package]
+name    = "joypad"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC JOYPAD"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"
