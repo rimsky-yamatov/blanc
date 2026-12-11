@@ -53,3 +53,27 @@ func TestLayoutLimits(t *testing.T) {
 		t.Errorf("rom のバンク超過: %v", cerrs)
 	}
 }
+
+func TestSharedHardwareResources(t *testing.T) {
+	// PPU/DMA を main と割り込みの両方から使うのは禁止(関数をまたいでも同じ)
+	both := "use ppu, dma\nrom u8[] d = [1, 2]\nfn main() {\n ppu.print(0, 0, \"A\")\n}\non vblank {\n dma.oam(&d[0])\n}\n"
+	mustFail(t, "VRAM・CGRAM・OAM へのアクセス", both)
+	mustFail(t, "fn main と on vblank の両方", both)
+	viaFunc := "use ppu\nfn show() {\n ppu.print(0, 0, \"A\")\n}\nfn main() {\n show()\n}\non vblank {\n show()\n}\n"
+	mustFail(t, "両方から行われています", viaFunc)
+	// 割り込みどうし
+	mustFail(t, "on vblank と on irq", "use ppu\non vblank {\n ppu.clear()\n}\non irq {\n ppu.clear()\n}\nfn main() { }\n")
+	// どちらか一方だけなら良い
+	mustPass(t, "use ppu, dma\nrom u8[] d = [1, 2]\nfn main() {\n ppu.print(0, 0, \"A\")\n}\non vblank {\n u16 s = joy_free()\n}\nfn joy_free() -> u16 { return 1 }\n")
+	mustPass(t, "use dma\nrom u8[] d = [1, 2]\nfn main() { }\non vblank {\n dma.oam(&d[0])\n}\n")
+	// 状態を持たない関数(screen_on/off、joy)はどこからでも呼べる
+	mustPass(t, "use ppu, joy\nfn main() {\n ppu.screen_on()\n bool b = joy.held(0, joy.A)\n}\non vblank {\n ppu.screen_off()\n u16 s = joy.state(0)\n}\n")
+}
+
+func TestWaitVBlankNotInHandlers(t *testing.T) {
+	mustPass(t, "fn main() {\n wait_vblank()\n}\n")
+	mustFail(t, "wait_vblank を呼んでいます", "fn main() { }\non vblank {\n wait_vblank()\n}\n")
+	mustFail(t, "fn helper は割り込みハンドラ(on irq)", "fn helper() {\n wait_vblank()\n}\nfn main() { }\non irq {\n helper()\n}\n")
+	// main からだけなら良い
+	mustPass(t, "fn helper() {\n wait_vblank()\n}\nfn main() {\n helper()\n}\non vblank { }\n")
+}

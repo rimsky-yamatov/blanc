@@ -34,8 +34,16 @@ func TestModuleErrors(t *testing.T) {
 }
 
 func TestStdModules(t *testing.T) {
-	mustPass(t, "use ppu, dma, joy\nrom u8[] font = [1, 2]\nfn main() {\n ppu.mode(0)\n ppu.print(1, 2, \"HI\")\n ppu.screen_on()\n ppu.screen_off()\n dma.vram(0, &font[0])\n dma.cgram(0, &font[0])\n bool b = joy.held(0, joy.LEFT | joy.UP)\n wait_vblank()\n}\n")
+	mustPass(t, "use ppu, dma, joy\nrom u8[] font = [1, 2]\nfn main() {\n ppu.mode(0)\n ppu.print(1, 2, \"HI\")\n ppu.screen_on()\n ppu.screen_off()\n dma.vram(0, &font[0], 2)\n dma.cgram(0, &font[0], 2)\n dma.oam(&font[0])\n ppu.clear()\n bool b = joy.held(0, joy.LEFT | joy.UP)\n u16 st = joy.state(1)\n wait_vblank()\n}\n")
 	mustFail(t, "明示キャスト", "use joy\nfn main() {\n u8 b = joy.A\n}\n") // joy.A は u16
 	mustFail(t, "引数は 2 個", "use joy\nfn main() {\n joy.held(0)\n}\n")
 	mustFail(t, "*u8 型", "use ppu\nwram u8 c\nfn main() {\n ppu.print(0, 0, &c)\n}\n") // near を far 引数に渡せない
+}
+
+func TestStdModuleSignatures(t *testing.T) {
+	mustFail(t, "引数は 3 個", "use dma\nrom u8[] f = [1]\nfn main() {\n dma.vram(0, &f[0])\n}\n")
+	mustFail(t, "明示キャスト", "use joy\nfn main() {\n u8 s = joy.state(0)\n}\n") // state は u16
+	mustFail(t, "定数 0 だけ", "use ppu\nfn main() {\n ppu.mode(1)\n}\n")
+	mustFail(t, "定数 0 だけ", "use ppu\nfn main() {\n u8 m\n ppu.mode(m)\n}\n")
+	mustPass(t, "use ppu\nconst u8 TEXT = 0\nfn main() {\n ppu.mode(TEXT)\n}\n")
 }
