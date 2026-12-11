@@ -1,0 +1,9 @@
+[package]
+name    = "sprites"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC SPRITES"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"

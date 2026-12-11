@@ -1,0 +1,88 @@
+// sprites: 構造体の配列で 128 個のスプライトを管理し、OAM へ転送する。
+//
+// 見どころ
+//   - struct と構造体の配列(wram Sprite[128])
+//   - for による配列の初期化
+//   - VBlank 中に OAM へ 1 バイトずつ書き込む(レジスタの連続書き込み)
+
+reg u8  INIDISP @ 0x2100
+reg u8  OBSEL   @ 0x2101   // スプライトのサイズとタイルの場所
+reg u16 OAMADD  @ 0x2102   // OAM の書き込みアドレス(2 バイト)
+reg u8  OAMDATA @ 0x2104
+reg u8  TM      @ 0x212C   // メイン画面に表示するレイヤ
+
+const u8 COUNT = 16        // 実際に動かすスプライトの数
+const u8 HIDDEN_Y = 0xF0   // 画面外(画面に出さないスプライトの Y)
+
+// OAM の下位テーブル 1 項目(4 バイト)と同じ並び
+struct Sprite {
+  u8 x
+  u8 y
+  u8 tile
+  u8 attr   // vhoopppN: 反転・優先度・パレット・タイル番号の上位ビット
+}
+
+wram Sprite[128] oam
+wram u8[32]      oam_hi       // 上位テーブル(X の 9 ビット目とサイズ)
+wram i8[16]      dx
+wram i8[16]      dy
+
+fn init_sprites() {
+  u8 i
+  for i in 0..128 {
+    oam[i].x = 0
+    oam[i].y = HIDDEN_Y
+    oam[i].tile = 0
+    oam[i].attr = 0x30          // 優先度 3
+  }
+  for i in 0..32 {
+    oam_hi[i] = 0
+  }
+  for i in 0..COUNT {
+    oam[i].x = i * 14 + 8
+    oam[i].y = i * 9 + 16
+    oam[i].tile = 1
+    if i & 1 == 1 { dx[i] = 1 } else { dx[i] = -1 }
+    if i & 2 == 2 { dy[i] = 1 } else { dy[i] = -1 }
+  }
+}
+
+fn update_sprites() {
+  u8 i
+  for i in 0..COUNT {
+    // 画面端で跳ね返る
+    if oam[i].x <= 4 || oam[i].x >= 244 { dx[i] = -dx[i] }
+    if oam[i].y <= 4 || oam[i].y >= 212 { dy[i] = -dy[i] }
+    oam[i].x = u8(i16(oam[i].x) + i16(dx[i]))
+    oam[i].y = u8(i16(oam[i].y) + i16(dy[i]))
+  }
+}
+
+fn upload_oam() {
+  u8 i
+  OAMADD = 0
+  for i in 0..128 {
+    OAMDATA = oam[i].x
+    OAMDATA = oam[i].y
+    OAMDATA = oam[i].tile
+    OAMDATA = oam[i].attr
+  }
+  for i in 0..32 {
+    OAMDATA = oam_hi[i]
+  }
+}
+
+fn main() {
+  init_sprites()
+  OBSEL = 0x00     // 8x8 / 16x16、タイルは VRAM $0000
+  TM = 0x10        // スプライト(OBJ)を表示
+  INIDISP = 0x0F
+  loop {
+    wait_vblank()
+    update_sprites()
+  }
+}
+
+on vblank {
+  upload_oam()
+}
