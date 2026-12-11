@@ -1,0 +1,73 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func runCLI(args ...string) (int, string, string) {
+	var out, errb bytes.Buffer
+	code := run(args, &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestNoArgsShowsUsage(t *testing.T) {
+	code, _, stderr := runCLI()
+	if code != 2 || !strings.Contains(stderr, "使い方") {
+		t.Errorf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestUnknownCommand(t *testing.T) {
+	code, _, stderr := runCLI("fly")
+	if code != 2 || !strings.Contains(stderr, "不明なコマンド") {
+		t.Errorf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestVersionAndHelp(t *testing.T) {
+	if code, out, _ := runCLI("version"); code != 0 || !strings.Contains(out, Version) {
+		t.Errorf("version: %d %q", code, out)
+	}
+	for _, c := range []string{"new", "init", "build", "run", "ast"} {
+		if code, out, _ := runCLI("help", c); code != 0 || !strings.HasPrefix(out, "blc "+c) {
+			t.Errorf("help %s: %d %q", c, code, out)
+		}
+	}
+}
+
+func TestNewThenBuildFindsPackageFromSubdir(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "game")
+	if code, _, stderr := runCLI("new", dir); code != 0 {
+		t.Fatalf("new: %s", stderr)
+	}
+	wd, _ := os.Getwd()
+	defer os.Chdir(wd)
+	if err := os.Chdir(filepath.Join(dir, "src")); err != nil {
+		t.Fatal(err)
+	}
+	_, out, stderr := runCLI("build")
+	if !strings.Contains(out, "構文解析 OK") {
+		t.Errorf("サブディレクトリから blanc.toml を見つけられません: out=%q err=%q", out, stderr)
+	}
+}
+
+func TestBuildReportsErrorsWithCount(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "bad")
+	runCLI("new", dir)
+	os.WriteFile(filepath.Join(dir, "src", "main.blc"), []byte("fn main() {\n  x = = 1\n}\n"), 0o644)
+	code, _, stderr := runCLI("build", dir)
+	if code != 1 || !strings.Contains(stderr, "src/main.blc:2:") || !strings.Contains(stderr, "1 件のエラー") {
+		t.Errorf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestBuildOutsidePackage(t *testing.T) {
+	code, _, stderr := runCLI("build", t.TempDir())
+	if code != 1 || !strings.Contains(stderr, "blanc.toml が見つかりません") {
+		t.Errorf("code=%d stderr=%q", code, stderr)
+	}
+}
