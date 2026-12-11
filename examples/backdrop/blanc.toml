@@ -1,0 +1,9 @@
+[package]
+name    = "backdrop"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC BACKDROP"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"

@@ -1,0 +1,46 @@
+// backdrop: ハードウェアレジスタを直接たたいて、背景色を少しずつ変える。
+//
+// reg 宣言でレジスタに名前を付け、on vblank の中で毎フレーム書き換える。
+// CGRAM(パレット)は VBlank 中にしか安全に書けないので、ハンドラで更新するのが定石。
+
+reg u8 INIDISP @ 0x2100   // 画面の表示/非表示と明るさ
+reg u8 CGADD   @ 0x2121   // CGRAM の書き込み先(色番号)
+reg u8 CGDATA  @ 0x2122   // CGRAM へのデータ(下位バイト → 上位バイトの順に 2 回書く)
+
+zp u8  red
+zp u8  blue
+zp bool rising
+
+// SNES の色は 15 ビット: 0bbbbbgg gggrrrrr
+fn rgb(u8 r, u8 g, u8 b) -> u16 {
+  return u16(r) | u16(g) << 5 | u16(b) << 10
+}
+
+fn set_backdrop(u16 color) {
+  CGADD = 0                     // 色番号 0 は背景色(バックドロップ)
+  CGDATA = u8(color)            // 下位 8 ビット
+  CGDATA = u8(color >> 8)       // 上位 8 ビット
+}
+
+fn main() {
+  red = 0
+  blue = 31
+  rising = true
+  INIDISP = 0x0F                // 画面オン、明るさ最大
+  loop {
+    wait_vblank()
+  }
+}
+
+on vblank {
+  if rising {
+    red += 1
+    blue -= 1
+    if red == 31 { rising = false }
+  } else {
+    red -= 1
+    blue += 1
+    if red == 0 { rising = true }
+  }
+  set_backdrop(rgb(red, 0, blue))
+}
