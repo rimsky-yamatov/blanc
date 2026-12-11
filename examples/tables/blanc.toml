@@ -1,0 +1,9 @@
+[package]
+name    = "tables"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC TABLES"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"
