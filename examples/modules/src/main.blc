@@ -1,0 +1,25 @@
+// modules: 1 ファイル = 1 モジュールで、プログラムを分割する。
+//
+// 構成
+//   src/main.blc    エントリポイント(このファイル)
+//   src/player.blc  プレイヤーの状態と操作
+//   src/util.blc    どこからでも使う小さな関数
+//
+// use player と書くと src/player.blc が読み込まれ、player.update() のように
+// 「モジュール名.名前」で中の関数や変数を使える。
+
+use ppu
+use player, util
+
+fn main() {
+  ppu.mode(0)
+  ppu.print(2, 1, "MODULES DEMO")
+  player.init(16, 13)
+  ppu.screen_on()
+  loop {
+    wait_vblank()
+    player.update()
+    player.draw()
+    util.print_u16(2, 27, player.steps)
+  }
+}

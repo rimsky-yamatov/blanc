@@ -1,0 +1,9 @@
+[package]
+name    = "modules"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC MODULES"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"

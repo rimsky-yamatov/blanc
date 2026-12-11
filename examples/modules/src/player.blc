@@ -1,0 +1,31 @@
+// player: プレイヤーの位置と移動回数を管理するモジュール。
+
+use ppu, joy
+use util
+
+zp u8  x
+zp u8  y
+zp u16 steps    // main からは player.steps で読める
+
+fn init(u8 start_x, u8 start_y) {
+  x = start_x
+  y = start_y
+  steps = 0
+}
+
+fn update() {
+  u8 old_x = x
+  u8 old_y = y
+  if joy.held(0, joy.LEFT)  { x = util.clamp(x - 1, 1, 30) }
+  if joy.held(0, joy.RIGHT) { x = util.clamp(x + 1, 1, 30) }
+  if joy.held(0, joy.UP)    { y = util.clamp(y - 1, 2, 25) }
+  if joy.held(0, joy.DOWN)  { y = util.clamp(y + 1, 2, 25) }
+  if x != old_x || y != old_y {
+    ppu.print(old_x, old_y, " ")
+    steps += 1
+  }
+}
+
+fn draw() {
+  ppu.print(x, y, "P")
+}
