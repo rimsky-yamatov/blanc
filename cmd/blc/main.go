@@ -1,0 +1,268 @@
+// blc は Blanc 言語のコマンドラインツール。
+//
+//	blc new <名前>     新しいパッケージのディレクトリを作る
+//	blc init [名前]    カレントディレクトリをパッケージにする
+//	blc build          src/ をコンパイルして build/<名前>.sfc を出力する
+//	blc run            ビルドしてブラウザのエミュレータで実行する
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/rimsky-yamatov/blanc/internal/ast"
+	"github.com/rimsky-yamatov/blanc/internal/manifest"
+	"github.com/rimsky-yamatov/blanc/internal/parser"
+	"github.com/rimsky-yamatov/blanc/internal/project"
+)
+
+// Version は blc のバージョン。
+const Version = "0.1.0-dev"
+
+const usage = `blc - Blanc 言語ツール ` + Version + `
+
+使い方:
+  blc new <名前>         新しいパッケージのディレクトリを作る
+  blc init [名前]        カレントディレクトリをパッケージにする
+  blc build [オプション] src/ をコンパイルして build/<名前>.sfc を出力する
+  blc run [オプション]   ビルドしてブラウザのエミュレータで実行する
+  blc version            バージョンを表示する
+  blc help <コマンド>    コマンドの詳しい説明を表示する
+
+開発用:
+  blc ast <ファイル>     .blc ファイルの構文木を表示する
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// exitError は終了コード付きのエラー。
+type exitError struct{ code int }
+
+func (e exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	cmd, rest := args[0], args[1:]
+	var err error
+	switch cmd {
+	case "new":
+		err = cmdNew(rest, stdout, stderr)
+	case "init":
+		err = cmdInit(rest, stdout, stderr)
+	case "build":
+		err = cmdBuild(rest, stdout, stderr)
+	case "run":
+		err = cmdRun(rest, stdout, stderr)
+	case "ast":
+		err = cmdAST(rest, stdout, stderr)
+	case "version", "--version", "-v":
+		fmt.Fprintln(stdout, "blc", Version)
+	case "help", "--help", "-h":
+		return cmdHelp(rest, stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "blc: 不明なコマンド %q です\n\n%s", cmd, usage)
+		return 2
+	}
+	var ee exitError
+	if errors.As(err, &ee) {
+		return ee.code
+	}
+	if err != nil {
+		fmt.Fprintln(stderr, "blc:", err)
+		return 1
+	}
+	return 0
+}
+
+var helps = map[string]string{
+	"new": `blc new <名前>
+
+<名前> ディレクトリを作り、パッケージの雛形を生成します。
+  <名前>/blanc.toml      マニフェスト
+  <名前>/src/main.blc    エントリポイント
+  <名前>/assets/         埋め込むファイルの置き場所
+`,
+	"init": `blc init [名前]
+
+カレントディレクトリをパッケージにします。名前を省略するとディレクトリ名を使います。
+既にある src/main.blc は上書きしません。
+`,
+	"build": `blc build [--release] [ディレクトリ]
+
+パッケージをコンパイルして build/<名前>.sfc を出力します。
+ディレクトリを省略すると、カレントディレクトリから上へ blanc.toml を探します。
+  --release   最適化を有効にする(将来用に予約)
+`,
+	"run": `blc run [--port 番号] [--no-open] [--watch] [ディレクトリ]
+
+ビルドしてローカル HTTP サーバーを起動し、同梱のエミュレータでブラウザ実行します。
+  --port      サーバーのポート番号(既定 8080)
+  --no-open   ブラウザを自動で開かない
+  --watch     ソースの保存時に自動でリビルドしてページを再読み込みする
+`,
+	"ast": `blc ast <ファイル>
+
+.blc ファイルを構文解析し、構文木を表示します(開発・デバッグ用)。
+`,
+}
+
+func cmdHelp(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	h, ok := helps[args[0]]
+	if !ok {
+		fmt.Fprintf(stderr, "blc: %q の説明はありません\n", args[0])
+		return 2
+	}
+	fmt.Fprint(stdout, h)
+	return 0
+}
+
+func newFlagSet(name string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet("blc "+name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, helps[name]) }
+	return fs
+}
+
+func cmdNew(args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("new", stderr)
+	if err := fs.Parse(args); err != nil {
+		return exitError{2}
+	}
+	if fs.NArg() != 1 {
+		fs.Usage()
+		return exitError{2}
+	}
+	dir := fs.Arg(0)
+	name := filepath.Base(dir)
+	if err := project.New(dir, name); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "パッケージ %s を作成しました\n\n  cd %s\n  blc run\n", name, dir)
+	return nil
+}
+
+func cmdInit(args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("init", stderr)
+	if err := fs.Parse(args); err != nil {
+		return exitError{2}
+	}
+	if fs.NArg() > 1 {
+		fs.Usage()
+		return exitError{2}
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	name := filepath.Base(dir)
+	if fs.NArg() == 1 {
+		name = fs.Arg(0)
+	}
+	if err := project.Init(dir, name); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "パッケージ %s を初期化しました\n", name)
+	return nil
+}
+
+// findPackageDir は dir から親へたどって blanc.toml のあるディレクトリを探す。
+func findPackageDir(start string) (string, error) {
+	dir, err := filepath.Abs(start)
+	if err != nil {
+		return "", err
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, manifest.FileName)); err == nil {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return "", fmt.Errorf("%s が見つかりません(パッケージの中で実行するか、blc new で作成してください)", manifest.FileName)
+		}
+		dir = parent
+	}
+}
+
+// loadPackage はパッケージを読み込み、エラーがあれば表示して exitError を返す。
+func loadPackage(dirArg string, stderr io.Writer) (*project.Package, error) {
+	start := "."
+	if dirArg != "" {
+		start = dirArg
+	}
+	dir, err := findPackageDir(start)
+	if err != nil {
+		return nil, err
+	}
+	pkg, errs := project.Load(dir)
+	if len(errs) > 0 {
+		for _, e := range errs {
+			fmt.Fprintln(stderr, e)
+		}
+		fmt.Fprintf(stderr, "\n%d 件のエラーがあります\n", len(errs))
+		return nil, exitError{1}
+	}
+	return pkg, nil
+}
+
+func cmdBuild(args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("build", stderr)
+	release := fs.Bool("release", false, "最適化を有効にする(将来用に予約)")
+	if err := fs.Parse(args); err != nil {
+		return exitError{2}
+	}
+	_ = release
+	pkg, err := loadPackage(fs.Arg(0), stderr)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "%s: 構文解析 OK(%d モジュール)\n", pkg.Manifest.Package.Name, len(pkg.Modules))
+	return errors.New("ROM の生成はまだ実装されていません(型検査・コード生成は次のマイルストーンです)")
+}
+
+func cmdRun(args []string, stdout, stderr io.Writer) error {
+	fs := newFlagSet("run", stderr)
+	port := fs.Int("port", 8080, "サーバーのポート番号")
+	noOpen := fs.Bool("no-open", false, "ブラウザを自動で開かない")
+	watch := fs.Bool("watch", false, "保存時に自動でリビルドする")
+	if err := fs.Parse(args); err != nil {
+		return exitError{2}
+	}
+	_, _, _ = port, noOpen, watch
+	if _, err := loadPackage(fs.Arg(0), stderr); err != nil {
+		return err
+	}
+	return errors.New("blc run はまだ実装されていません(ROM 生成の後に実装します)")
+}
+
+func cmdAST(args []string, stdout, stderr io.Writer) error {
+	if len(args) != 1 {
+		fmt.Fprint(stderr, helps["ast"])
+		return exitError{2}
+	}
+	src, err := os.ReadFile(args[0])
+	if err != nil {
+		return err
+	}
+	f, errs := parser.ParseFile(args[0], src)
+	fmt.Fprint(stdout, ast.Dump(f))
+	if len(errs) > 0 {
+		for _, e := range errs {
+			fmt.Fprintln(stderr, e)
+		}
+		return exitError{1}
+	}
+	return nil
+}
