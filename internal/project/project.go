@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/rimsky-yamatov/blanc/internal/ast"
+	"github.com/rimsky-yamatov/blanc/internal/check"
 	"github.com/rimsky-yamatov/blanc/internal/manifest"
 	"github.com/rimsky-yamatov/blanc/internal/parser"
 	"github.com/rimsky-yamatov/blanc/internal/token"
@@ -174,4 +175,28 @@ func (p *Package) checkMain() []error {
 		return nil
 	}
 	return []error{fmt.Errorf("src/main.blc に fn main() がありません")}
+}
+
+// Check はパッケージ全体を型検査する。Load が成功した後に呼ぶ。
+func (p *Package) Check() (*check.Info, []error) {
+	return check.Check(p.Modules, check.Config{
+		EmbedSize: p.embedSize,
+		ROMBanks:  p.Manifest.ROM.SizeInBytes() / check.ROMBankSize,
+	})
+}
+
+// embedSize は assets/ 以下のファイルの大きさを返す。assets/ の外は参照できない。
+func (p *Package) embedSize(path string) (int, error) {
+	clean := filepath.Clean(filepath.FromSlash(path))
+	if filepath.IsAbs(clean) || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return 0, fmt.Errorf("assets/ の外のファイルは埋め込めません")
+	}
+	st, err := os.Stat(filepath.Join(p.AssetsDir(), clean))
+	if err != nil {
+		return 0, fmt.Errorf("assets/%s が見つかりません", filepath.ToSlash(clean))
+	}
+	if st.IsDir() {
+		return 0, fmt.Errorf("assets/%s はディレクトリです", filepath.ToSlash(clean))
+	}
+	return int(st.Size()), nil
 }

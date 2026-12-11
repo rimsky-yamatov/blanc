@@ -217,6 +217,19 @@ func loadPackage(dirArg string, stderr io.Writer) (*project.Package, error) {
 	return pkg, nil
 }
 
+// checkPackage はパッケージを型検査し、エラーがあれば表示して exitError を返す。
+func checkPackage(pkg *project.Package, stderr io.Writer) error {
+	_, errs := pkg.Check()
+	if len(errs) == 0 {
+		return nil
+	}
+	for _, e := range errs {
+		fmt.Fprintln(stderr, e)
+	}
+	fmt.Fprintf(stderr, "\n%d 件のエラーがあります\n", len(errs))
+	return exitError{1}
+}
+
 func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("build", stderr)
 	release := fs.Bool("release", false, "最適化を有効にする(将来用に予約)")
@@ -228,8 +241,11 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "%s: 構文解析 OK(%d モジュール)\n", pkg.Manifest.Package.Name, len(pkg.Modules))
-	return errors.New("ROM の生成はまだ実装されていません(型検査・コード生成は次のマイルストーンです)")
+	if err := checkPackage(pkg, stderr); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "%s: 型検査 OK(%d モジュール)\n", pkg.Manifest.Package.Name, len(pkg.Modules))
+	return errors.New("ROM の生成はまだ実装されていません(コード生成は次のマイルストーンです)")
 }
 
 func cmdRun(args []string, stdout, stderr io.Writer) error {
@@ -241,7 +257,11 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 		return exitError{2}
 	}
 	_, _, _ = port, noOpen, watch
-	if _, err := loadPackage(fs.Arg(0), stderr); err != nil {
+	pkg, err := loadPackage(fs.Arg(0), stderr)
+	if err != nil {
+		return err
+	}
+	if err := checkPackage(pkg, stderr); err != nil {
 		return err
 	}
 	return errors.New("blc run はまだ実装されていません(ROM 生成の後に実装します)")
