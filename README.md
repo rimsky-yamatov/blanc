@@ -35,12 +35,12 @@ fn main() {
 | 字句解析・構文解析 | ✅ |
 | パッケージ(`blanc.toml`)・モジュール解決 | ✅ |
 | `blc new` / `blc init` | ✅ |
-| 型検査 | ⏳ 次のマイルストーン |
+| 型検査(型の規則・定数畳み込み・再帰と割り込み競合の検出・メモリ上限) | ✅ |
 | 65816 コード生成・ROM 出力(`blc build`) | ⏳ |
 | ブラウザ実行(`blc run`、LakeSnes の WASM 版を同梱予定) | ⏳ |
 | 標準モジュール(`ppu` `dma` `joy`) | ⏳ |
 
-現在の `blc build` はソースを構文解析して検査するところまでです。
+現在の `blc build` は型検査までで、ROM はまだ出力しません。
 
 ## インストール
 
@@ -82,6 +82,8 @@ internal/token/     トークンの定義
 internal/lexer/     字句解析
 internal/ast/       構文木
 internal/parser/    構文解析
+internal/types/     型検査で使う型の定義
+internal/check/    型検査
 internal/manifest/  blanc.toml の読み込み
 internal/project/   パッケージの読み込み・雛形作成
 examples/           サンプル
