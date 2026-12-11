@@ -1,0 +1,9 @@
+[package]
+name    = "recursion"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC RECURSION"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"

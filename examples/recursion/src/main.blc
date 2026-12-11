@@ -1,0 +1,72 @@
+// recursion: rec fn による再帰関数と、同じ計算のループ版を比べる。
+//
+// 見どころ
+//   - 通常の fn は非再入(引数とローカル変数は静的領域)なので、再帰呼び出しはエラーになる
+//   - 再帰が必要な関数だけ rec fn にすると、引数とローカル変数がスタックに置かれる
+//   - スタックは 256 バイトしかないので、深い再帰には向かない(ループ版が基本)
+
+use ppu
+
+// 再帰版フィボナッチ(深さ n のスタックを使う)
+rec fn fib_rec(u16 n) -> u16 {
+  if n < 2 { return n }
+  return fib_rec(n - 1) + fib_rec(n - 2)
+}
+
+// ループ版フィボナッチ(スタックを使わず高速)
+fn fib_loop(u16 n) -> u16 {
+  u16 a = 0
+  u16 b = 1
+  u16 i
+  for i in 0..n {
+    u16 t = a + b
+    a = b
+    b = t
+  }
+  return a
+}
+
+// 最大公約数(ユークリッドの互除法)の再帰版
+rec fn gcd(u16 a, u16 b) -> u16 {
+  if b == 0 { return a }
+  return gcd(b, a % b)
+}
+
+// ハノイの塔の手数を数える(再帰の典型例)
+zp u16 moves
+
+rec fn hanoi(u8 n, u8 from, u8 to, u8 via) {
+  if n == 0 { return }
+  hanoi(n - 1, from, via, to)
+  moves += 1
+  hanoi(n - 1, via, to, from)
+}
+
+fn print_u16(u8 x, u8 y, u16 v) {
+  u8[6] buf
+  u8 i = 5
+  buf[5] = 0
+  loop {
+    i -= 1
+    buf[i] = '0' + u8(v % 10)
+    v /= 10
+    if v == 0 { break }
+  }
+  ppu.print(x, y, far *u8(&buf[i]))
+}
+
+fn main() {
+  ppu.mode(0)
+  ppu.print(2, 2, "FIB_REC(15)")
+  print_u16(20, 2, fib_rec(15))     // 610
+  ppu.print(2, 4, "FIB_LOOP(24)")
+  print_u16(20, 4, fib_loop(24))    // 46368
+  ppu.print(2, 6, "GCD(1071,1029)")
+  print_u16(20, 6, gcd(1071, 1029)) // 21
+  moves = 0
+  hanoi(8, 0, 2, 1)
+  ppu.print(2, 8, "HANOI(8) MOVES")
+  print_u16(20, 8, moves)           // 255
+  ppu.screen_on()
+  loop { wait_vblank() }
+}
