@@ -1,0 +1,9 @@
+[package]
+name    = "pointers"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC POINTERS"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"

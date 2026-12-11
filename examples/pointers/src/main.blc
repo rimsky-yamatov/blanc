@@ -1,0 +1,72 @@
+// pointers: near ポインタ(*T)と far ポインタ(far *T)の使い分け。
+//
+// 見どころ
+//   - *T  は 16 ビット。バンク $00 にある zp / wram 変数を指す(速い)
+//   - far *T は 24 ビット。rom データや wram far 変数など、どのバンクでも指せる
+//   - near から far への変換は far *T(p) と明示する(暗黙には変換されない)
+//   - 構造体へのポインタは p.x で自動的に参照外しされる
+//   - p[i] でポインタの先を配列のように読み書きできる
+
+use ppu
+
+struct Player {
+  u8  x
+  u8  y
+  u16 score
+}
+
+wram Player   p1
+wram Player   p2
+wram u8[64]   work
+rom  u8[]     greeting = "POINTERS!"
+
+// near ポインタで 2 つの値を入れ替える
+fn swap(*u8 a, *u8 b) {
+  u8 t = *a
+  *a = *b
+  *b = t
+}
+
+// 構造体へのポインタ。p.score は (*p).score と同じ意味。
+fn add_score(*Player p, u16 points) {
+  p.score += points
+}
+
+// near ポインタの先を n バイト v で埋める
+fn fill(*u8 dst, u8 v, u16 n) {
+  u16 i
+  for i in 0..n {
+    dst[i] = v
+  }
+}
+
+// far ポインタ(ROM)から near ポインタ(WRAM)へ、終端 0 までコピーする
+fn copy_str(*u8 dst, far *u8 src) -> u16 {
+  u16 i = 0
+  while src[i] != 0 {
+    dst[i] = src[i]
+    i += 1
+  }
+  dst[i] = 0
+  return i
+}
+
+fn main() {
+  p1.x = 10
+  p1.y = 20
+  p2.x = 30
+  p2.y = 40
+
+  swap(&p1.x, &p2.x)          // p1.x = 30, p2.x = 10
+  add_score(&p1, 100)
+  add_score(&p2, 250)
+
+  fill(&work[0], ' ', 64)
+  copy_str(&work[0], &greeting[0])   // 戻り値(コピーした長さ)はここでは使わない
+
+  ppu.mode(0)
+  // work は wram(near)にあるので、ppu.print に渡すには far へ変換する
+  ppu.print(2, 2, far *u8(&work[0]))
+  ppu.screen_on()
+  loop { wait_vblank() }
+}
