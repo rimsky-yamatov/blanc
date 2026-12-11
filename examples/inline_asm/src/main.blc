@@ -1,0 +1,73 @@
+// inline_asm: asm ブロックで 65816 の命令を直接書く。
+//
+// 見どころ
+//   - asm { ... } の中は Blanc ではなく 65816 アセンブリ
+//   - ブロックを抜けると、コンパイラはレジスタ幅(M/X フラグ)を「不明」とみなし、
+//     次の Blanc のコードの前に REP/SEP を出し直す。asm の中で幅を変えても安全
+//   - DBR や DP を変えた場合は、抜ける前に自分で元に戻すこと
+//   - zp 変数はダイレクトページにあるので、asm からは $20 以降のアドレスで見える
+//     (正確な番地はコンパイラが割り当てるため、値の受け渡しは reg や固定番地で行う)
+
+use ppu
+
+reg u8 INIDISP @ 0x2100
+reg u8 MOSAIC  @ 0x2106
+
+zp u8 brightness
+zp u8 mosaic_size
+
+// 明るさを 0 から 15 まで上げていく(asm で INIDISP に書く例)
+fn fade_in() {
+  brightness = 0
+  while brightness < 16 {
+    wait_vblank()
+    wait_vblank()
+    INIDISP = brightness        // 普通は Blanc で書けば十分
+    brightness += 1
+  }
+}
+
+// 同じことを asm で書いた版。X をカウンタに使う。
+fn fade_in_asm() {
+  asm {
+    sep #$30          ; A と X/Y を 8 ビットにする
+    ldx #$00
+  @loop:
+    wai               ; 割り込み(NMI)まで待つ
+    txa
+    sta $2100         ; INIDISP
+    inx
+    cpx #$10
+    bne @loop
+  }
+  // ここから先はコンパイラがレジスタ幅を設定し直す
+  brightness = 15
+}
+
+// 割り込みを禁止した区間を asm で作る
+fn critical_section() {
+  asm {
+    php               ; フラグを保存
+    sei               ; IRQ を禁止
+  }
+  mosaic_size = (mosaic_size + 1) & 15
+  MOSAIC = mosaic_size << 4 | 0x01   // BG1 にモザイクをかける
+  asm {
+    plp               ; フラグ(割り込み許可状態)を復元
+  }
+}
+
+fn main() {
+  INIDISP = 0x80                    // 画面を消した状態で準備
+  ppu.mode(0)
+  ppu.print(6, 12, "INLINE ASSEMBLY")
+  ppu.print(9, 14, "MOSAIC DEMO")
+  fade_in_asm()
+  loop {
+    u8 i
+    for i in 0..8 {
+      wait_vblank()
+    }
+    critical_section()
+  }
+}
