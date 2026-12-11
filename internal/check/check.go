@@ -51,6 +51,10 @@ type Object struct {
 	Func  *FuncInfo     // ObjFunc
 	Bank  int           // @bank で指定されたバンク(指定なしは -1)
 
+	// Shared は、ObjBuiltin が共有ハードウェア資源(PPU のアドレスや DMA)を使う場合の資源名。
+	// 空なら、どこからでも呼べる。
+	Shared string
+
 	// Init は rom 変数の初期値(ArrayLit / StringLit / EmbedExpr / 定数)。
 	Init ast.Expr
 
@@ -81,6 +85,9 @@ type FuncInfo struct {
 	HasAsm  bool
 	Bank    int
 
+	// Pseudo は、標準モジュールの呼び出しを表す擬似的な関数のとき、その種類(pseudoResource / pseudoWait)。
+	Pseudo string
+
 	Decl   *ast.FuncDecl    // 関数のとき
 	HDecl  *ast.HandlerDecl // ハンドラのとき
 	called map[*FuncInfo]bool
@@ -88,6 +95,9 @@ type FuncInfo struct {
 
 // DisplayName はエラーメッセージ用の名前。
 func (f *FuncInfo) DisplayName() string {
+	if f.Pseudo != "" {
+		return f.Name
+	}
 	if f.Handler != "" {
 		return "on " + f.Handler
 	}
@@ -128,7 +138,16 @@ type Info struct {
 	Funcs   []*FuncInfo // 関数とハンドラ(モジュール名順・宣言順)
 	Globals []*Object   // トップレベルの変数(モジュール名順・宣言順)
 	Main    *FuncInfo
+
+	// Resources は共有資源ごとの擬似関数(呼び出しグラフの検査用)。
+	Resources []*FuncInfo
 }
+
+// 擬似関数の種類。
+const (
+	pseudoResource = "resource"
+	pseudoWait     = "wait_vblank"
+)
 
 // Config は検査の設定。
 type Config struct {

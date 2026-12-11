@@ -639,17 +639,46 @@ func (c *checker) call(e *ast.CallExpr) operand {
 		}
 		c.assign(&x, sig.Params[i], f.obj.FullName()+" の "+strconv.Itoa(i+1)+" 番目の引数")
 	}
-	if f.obj.Kind == ObjFunc {
+	if f.obj.Module == "ppu" && f.obj.Name == "mode" {
+		if a := c.info.Consts[e.Args[0]]; a == nil || a.Fixed || a.I != 0 {
+			c.errorf(e.Args[0].Pos(), "ppu.mode は v0.1 では定数 0 だけを指定できます")
+		}
+	}
+	switch {
+	case f.obj.Kind == ObjFunc:
 		if c.fn == nil {
 			c.errorf(e.P, "定数式の中で関数は呼び出せません")
 			return operand{}
 		}
 		c.addCall(f.obj.Func)
+	case f.obj.Kind == ObjBuiltin && f.obj.Shared != "":
+		if c.fn == nil {
+			c.errorf(e.P, "定数式の中で関数は呼び出せません")
+			return operand{}
+		}
+		c.addCall(c.pseudo(f.obj, e.P))
 	}
 	if sig.Result == nil {
 		return operand{mode: novalue}
 	}
 	return operand{mode: value, typ: sig.Result}
+}
+
+// pseudo は標準モジュールの関数が使う共有資源(または wait_vblank)を表す擬似関数を返す。
+// 呼び出しグラフに載せることで、通常の関数と同じ仕組みで競合を検査できる。
+func (c *checker) pseudo(o *Object, pos token.Pos) *FuncInfo {
+	kind, name := pseudoResource, o.Shared
+	if o.Shared == pseudoWait {
+		kind, name = pseudoWait, "wait_vblank"
+	}
+	for _, r := range c.info.Resources {
+		if r.Name == name {
+			return r
+		}
+	}
+	r := &FuncInfo{Name: name, Pos: pos, Pseudo: kind, Bank: -1}
+	c.info.Resources = append(c.info.Resources, r)
+	return r
 }
 
 func (c *checker) addCall(callee *FuncInfo) {

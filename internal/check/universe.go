@@ -41,9 +41,21 @@ func fitsFx(v *Value) bool {
 	return raw >= -0x8000 && raw <= 0x7FFF
 }
 
+// 共有ハードウェア資源の名前。
+const (
+	// resVRAM は VRAM・CGRAM・OAM のアドレスレジスタと DMA チャンネル 0。
+	resVRAM = "VRAM・CGRAM・OAM へのアクセス(ppu.mode / ppu.print / ppu.clear / dma.*)"
+)
+
 // Universe はどのモジュールからでも使える組み込みの名前。
 var Universe = map[string]*Object{
-	"wait_vblank": builtin("", "wait_vblank", nil),
+	"wait_vblank": waitVBlank(),
+}
+
+func waitVBlank() *Object {
+	o := builtin("", "wait_vblank", nil)
+	o.Shared = pseudoWait
+	return o
 }
 
 func builtin(mod, name string, result types.Type, params ...types.Type) *Object {
@@ -57,26 +69,35 @@ func builtin(mod, name string, result types.Type, params ...types.Type) *Object 
 	}
 }
 
+// shared は共有資源を使う組み込み関数にする。
+func shared(res string, o *Object) *Object {
+	o.Shared = res
+	return o
+}
+
 func builtinConst(mod, name string, t types.Type, v int64) *Object {
 	return &Object{Kind: ObjConst, Name: name, Module: mod, Type: t, Value: intVal(v), Bank: -1, resolved: true}
 }
 
 var farU8 = &types.Pointer{Far: true, Elem: types.TU8}
 
-// StdModules は標準モジュールの公開メンバー(仕様書 14 章、v0.1 暫定)。
+// StdModules は標準モジュールの公開メンバー(docs/stdlib.md)。
 var StdModules = map[string]map[string]*Object{
 	"ppu": {
-		"mode":       builtin("ppu", "mode", nil, types.TU8),
-		"print":      builtin("ppu", "print", nil, types.TU8, types.TU8, farU8),
+		"mode":       shared(resVRAM, builtin("ppu", "mode", nil, types.TU8)),
+		"print":      shared(resVRAM, builtin("ppu", "print", nil, types.TU8, types.TU8, farU8)),
+		"clear":      shared(resVRAM, builtin("ppu", "clear", nil)),
 		"screen_on":  builtin("ppu", "screen_on", nil),
 		"screen_off": builtin("ppu", "screen_off", nil),
 	},
 	"dma": {
-		"vram":  builtin("dma", "vram", nil, types.TU16, farU8),
-		"cgram": builtin("dma", "cgram", nil, types.TU8, farU8),
+		"vram":  shared(resVRAM, builtin("dma", "vram", nil, types.TU16, farU8, types.TU16)),
+		"cgram": shared(resVRAM, builtin("dma", "cgram", nil, types.TU8, farU8, types.TU16)),
+		"oam":   shared(resVRAM, builtin("dma", "oam", nil, farU8)),
 	},
 	"joy": {
-		"held": builtin("joy", "held", types.TBool, types.TU8, types.TU16),
+		"held":  builtin("joy", "held", types.TBool, types.TU8, types.TU16),
+		"state": builtin("joy", "state", types.TU16, types.TU8),
 		// ボタンのビット(JOY1L/JOY1H を 16 ビットで読んだときの並び)
 		"B":      builtinConst("joy", "B", types.TU16, 0x8000),
 		"Y":      builtinConst("joy", "Y", types.TU16, 0x4000),
