@@ -42,8 +42,8 @@ fn init_sprites() {
     oam[i].x = i * 14 + 8
     oam[i].y = i * 9 + 16
     oam[i].tile = 1
-    if i & 1 == 1 { dx[i] = 1 } else { dx[i] = -1 }
-    if i & 2 == 2 { dy[i] = 1 } else { dy[i] = -1 }
+    if (i & 1) == 1 { dx[i] = 1 } else { dx[i] = -1 }
+    if (i & 2) == 2 { dy[i] = 1 } else { dy[i] = -1 }
   }
 }
 
