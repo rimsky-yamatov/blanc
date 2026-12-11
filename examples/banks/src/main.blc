@@ -1,0 +1,97 @@
+// banks: ROM のバンク配置と、拡張 WRAM(wram far)の使い方。
+//
+// 見どころ
+//   - embed "ファイル名" で assets/ のバイナリをそのまま ROM に埋め込む
+//   - @bank(n) で、関数や rom データを置くバンクを手動で指定する
+//   - 大きなバッファは wram far($7E:2000 以降)に置き、24 ビットでアクセスする
+//   - 別バンクの関数呼び出しも JSL/RTL なので、書き方は普通の呼び出しと同じ
+//
+// LoROM の 1 バンクは 32KB。データはバンク境界をまたげないので、
+// 大きな素材はバンクを分けて置く。
+
+use ppu
+
+const u16 MAP_W = 32
+const u16 MAP_H = 28
+const u16 MAP_SIZE = 896          // 32 * 28
+
+// 生のマップデータ(1 タイル = 1 バイト)をバンク 2 に置く
+@bank(2)
+rom u8[] LEVEL1 = embed "level1.bin"
+
+// ランレングス圧縮したマップをバンク 3 に置く
+@bank(3)
+rom u8[] LEVEL2 = embed "level2.rle"
+
+// 展開先。896 バイトなので下位 WRAM にも置けるが、例として wram far を使う
+wram far u8[896] map_buf
+wram     u8[33]  line              // 1 行分 + 終端
+
+zp u8 level
+zp u8 cooldown
+
+// 生データをそのままコピーする
+fn load_raw(far *u8 src) {
+  u16 i
+  for i in 0..MAP_SIZE {
+    map_buf[i] = src[i]
+  }
+}
+
+// (長さ, 値) の組を展開する。長さ 0 で終わり。
+// 展開処理は重いので、ほかのコードとは別のバンク 4 に置く例。
+@bank(4)
+fn load_rle(far *u8 src) {
+  u16 si = 0
+  u16 di = 0
+  loop {
+    u8 count = src[si]
+    u8 value = src[si + 1]
+    si += 2
+    if count == 0 { break }
+    while count > 0 && di < MAP_SIZE {
+      map_buf[di] = value
+      di += 1
+      count -= 1
+    }
+  }
+}
+
+fn draw_map() {
+  u16 y
+  u16 x
+  for y in 0..MAP_H {
+    for x in 0..MAP_W {
+      line[x] = map_buf[y * MAP_W + x]
+    }
+    line[32] = 0
+    ppu.print(0, u8(y), far *u8(&line[0]))
+  }
+}
+
+fn switch_level() {
+  ppu.screen_off()                  // 大量に描き直すときは画面を消す
+  if level == 0 {
+    load_raw(&LEVEL1[0])
+  } else {
+    load_rle(&LEVEL2[0])
+  }
+  draw_map()
+  ppu.screen_on()
+}
+
+fn main() {
+  ppu.mode(0)
+  level = 0
+  switch_level()
+  loop {
+    wait_vblank()
+    // 約 3 秒ごとにマップを切り替える
+    cooldown += 1
+    if cooldown == 180 {
+      cooldown = 0
+      level ^= 1
+      switch_level()
+    }
+  }
+}

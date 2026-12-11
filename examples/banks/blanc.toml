@@ -1,0 +1,9 @@
+[package]
+name    = "banks"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC BANKS"
+mapping = "lorom"
+size    = "2mbit"
+region  = "ntsc"
