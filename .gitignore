@@ -1,0 +1,11 @@
+# ビルド成果物
+/blc
+/blc.exe
+build/
+*.sfc
+
+# エディタ・OS
+.DS_Store
+*.swp
+.idea/
+.vscode/
