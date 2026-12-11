@@ -1,0 +1,52 @@
+// counter: 経過フレーム数と秒数を 10 進数で表示する。
+//
+// 見どころ
+//   - u16 を 10 進の文字列に変換する(/ と % はハードウェア除算器を使うコードになる)
+//   - 関数内の配列 u8[6] と、そのアドレスを far ポインタにキャストして渡す
+//   - on vblank で数え、main 側で表示する役割分担
+
+use ppu
+
+zp u16 frames   // VBlank のたびに 1 増える
+zp u8  sub      // 0〜59 のフレーム内カウンタ
+zp u16 seconds
+
+// v を 10 進数で (x, y) に表示する。先頭の 0 は出さない。
+fn print_u16(u8 x, u8 y, u16 v) {
+  u8[6] buf
+  u8 i = 5
+  buf[5] = 0                      // 終端
+  loop {
+    i -= 1
+    buf[i] = '0' + u8(v % 10)
+    v /= 10
+    if v == 0 { break }
+  }
+  // 残りを空白で埋めて、桁が減ったときに古い数字が残らないようにする。
+  while i > 0 {
+    i -= 1
+    buf[i] = ' '
+  }
+  ppu.print(x, y, far *u8(&buf[0]))
+}
+
+fn main() {
+  ppu.mode(0)
+  ppu.print(2, 2, "FRAMES")
+  ppu.print(2, 4, "SECONDS")
+  ppu.screen_on()
+  loop {
+    wait_vblank()
+    print_u16(12, 2, frames)
+    print_u16(12, 4, seconds)
+  }
+}
+
+on vblank {
+  frames += 1
+  sub += 1
+  if sub == 60 {
+    sub = 0
+    seconds += 1
+  }
+}

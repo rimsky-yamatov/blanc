@@ -1,0 +1,9 @@
+[package]
+name    = "counter"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC COUNTER"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"
