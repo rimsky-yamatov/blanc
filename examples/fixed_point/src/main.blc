@@ -6,11 +6,12 @@
 //   - 表示用に整数へ変換する i16(y)(整数部を取り出す)
 //
 // v0.1 の fx8_8 は加減算と比較だけなので、反発は「速度の符号を反転して少し減らす」で表す。
+// fx8_8 は符号付きで -128.0〜127.996 までしか表せないため、座標は 1 単位 = 2 ドットで持つ。
 
 use ppu
 
 const fx8_8 GRAVITY  = 0.25
-const fx8_8 FLOOR    = 200.0
+const fx8_8 FLOOR    = 100.0   // 200 ドット
 const fx8_8 BOUNCE   = 1.5     // 跳ね返るたびに失う速さ
 const fx8_8 START_VY = 0.0
 
@@ -19,7 +20,7 @@ zp fx8_8 vy
 zp u8    old_row
 
 fn main() {
-  y = 20.0
+  y = 10.0
   vy = START_VY
   ppu.mode(0)
   ppu.print(2, 1, "FX8_8 BOUNCING BALL")
@@ -46,8 +47,8 @@ fn step() {
 }
 
 fn draw() {
-  // 1 タイル = 8 ドット。固定小数点の整数部を取り出してタイル行に変換する。
-  u8 row = u8(i16(y) / 8)
+  // 1 タイル = 8 ドット = 4 単位。固定小数点の整数部を取り出してタイル行に変換する。
+  u8 row = u8(i16(y) / 4)
   if row != old_row {
     ppu.print(15, old_row, " ")
     ppu.print(15, row, "O")
