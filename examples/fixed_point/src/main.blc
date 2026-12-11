@@ -1,0 +1,56 @@
+// fixed_point: fx8_8 で重力のあるボールを跳ねさせる。
+//
+// 見どころ
+//   - 固定小数点型 fx8_8(整数部 8 ビット + 小数部 8 ビット)
+//   - 小数リテラル 0.25 は fx8_8 の文脈でだけ使える
+//   - 表示用に整数へ変換する i16(y)(整数部を取り出す)
+//
+// v0.1 の fx8_8 は加減算と比較だけなので、反発は「速度の符号を反転して少し減らす」で表す。
+
+use ppu
+
+const fx8_8 GRAVITY  = 0.25
+const fx8_8 FLOOR    = 200.0
+const fx8_8 BOUNCE   = 1.5     // 跳ね返るたびに失う速さ
+const fx8_8 START_VY = 0.0
+
+zp fx8_8 y
+zp fx8_8 vy
+zp u8    old_row
+
+fn main() {
+  y = 20.0
+  vy = START_VY
+  ppu.mode(0)
+  ppu.print(2, 1, "FX8_8 BOUNCING BALL")
+  ppu.screen_on()
+  loop {
+    wait_vblank()
+    step()
+    draw()
+  }
+}
+
+fn step() {
+  vy += GRAVITY
+  y += vy
+  if y >= FLOOR {
+    y = FLOOR
+    // 速度を反転し、少し減らす(止まりかけたら止める)
+    if vy > BOUNCE {
+      vy = BOUNCE - vy
+    } else {
+      vy = 0.0
+    }
+  }
+}
+
+fn draw() {
+  // 1 タイル = 8 ドット。固定小数点の整数部を取り出してタイル行に変換する。
+  u8 row = u8(i16(y) / 8)
+  if row != old_row {
+    ppu.print(15, old_row, " ")
+    ppu.print(15, row, "O")
+    old_row = row
+  }
+}

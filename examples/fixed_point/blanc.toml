@@ -1,0 +1,9 @@
+[package]
+name    = "fixed_point"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC FIXED POINT"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"
