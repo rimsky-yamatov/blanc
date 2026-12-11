@@ -1,4 +1,4 @@
-// Package examples はサンプルがすべて読み込める(構文エラーがない)ことを確かめるテストだけを持つ。
+// Package examples はサンプルがすべて読み込めて型検査を通ることを確かめるテストだけを持つ。
 package examples
 
 import (
@@ -28,8 +28,17 @@ func TestAllExamplesLoad(t *testing.T) {
 			for _, err := range errs {
 				t.Error(err)
 			}
-			if pkg != nil && pkg.Manifest.Package.Name != e.Name() {
+			if pkg == nil || len(errs) > 0 {
+				return
+			}
+			if pkg.Manifest.Package.Name != e.Name() {
 				t.Errorf("パッケージ名 %q がディレクトリ名と違います", pkg.Manifest.Package.Name)
+			}
+			// 構文だけでなく、型検査も通ること
+			if _, cerrs := pkg.Check(); len(cerrs) > 0 {
+				for _, err := range cerrs {
+					t.Error(err)
+				}
 			}
 		})
 	}

@@ -50,7 +50,7 @@ func TestNewThenBuildFindsPackageFromSubdir(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, out, stderr := runCLI("build")
-	if !strings.Contains(out, "構文解析 OK") {
+	if !strings.Contains(out, "型検査 OK") {
 		t.Errorf("サブディレクトリから blanc.toml を見つけられません: out=%q err=%q", out, stderr)
 	}
 }
@@ -69,5 +69,33 @@ func TestBuildOutsidePackage(t *testing.T) {
 	code, _, stderr := runCLI("build", t.TempDir())
 	if code != 1 || !strings.Contains(stderr, "blanc.toml が見つかりません") {
 		t.Errorf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestBuildReportsTypeErrors(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "typed")
+	runCLI("new", dir)
+	src := "fn main() {\n  u8 a = 1\n  u16 b = a\n}\n"
+	os.WriteFile(filepath.Join(dir, "src", "main.blc"), []byte(src), 0o644)
+	code, _, stderr := runCLI("build", dir)
+	if code != 1 || !strings.Contains(stderr, "src/main.blc:3:") || !strings.Contains(stderr, "明示キャスト") {
+		t.Errorf("code=%d stderr=%q", code, stderr)
+	}
+}
+
+func TestBuildChecksEmbedFiles(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "emb")
+	runCLI("new", dir)
+	src := "rom u8[] data = embed \"missing.bin\"\nfn main() { }\n"
+	os.WriteFile(filepath.Join(dir, "src", "main.blc"), []byte(src), 0o644)
+	code, _, stderr := runCLI("build", dir)
+	if code != 1 || !strings.Contains(stderr, "assets/missing.bin が見つかりません") {
+		t.Errorf("code=%d stderr=%q", code, stderr)
+	}
+	src = "rom u8[] data = embed \"../blanc.toml\"\nfn main() { }\n"
+	os.WriteFile(filepath.Join(dir, "src", "main.blc"), []byte(src), 0o644)
+	_, _, stderr = runCLI("build", dir)
+	if !strings.Contains(stderr, "assets/ の外") {
+		t.Errorf("assets 外の参照が通りました: %q", stderr)
 	}
 }
