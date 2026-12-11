@@ -1,0 +1,17 @@
+// hello: 画面に文字を表示する、いちばん小さな Blanc プログラム。
+//
+// ppu.print は標準モジュールに含まれる組み込みフォントで BG1 に文字を書く。
+
+use ppu
+
+fn main() {
+  ppu.mode(0)                       // BG モード 0(4 枚の 2bpp 背景)
+  ppu.print(2, 2, "HELLO, WORLD!")  // 左から 2 タイル、上から 2 タイルの位置
+  ppu.print(2, 4, "THIS IS BLANC.")
+  ppu.screen_on()
+
+  // main から戻らないように、VBlank を待ち続ける。
+  loop {
+    wait_vblank()
+  }
+}
