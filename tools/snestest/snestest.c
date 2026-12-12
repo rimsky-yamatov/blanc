@@ -9,7 +9,8 @@
  * MASK は Blanc の joy モジュールの定数と同じビット配置(B=0x8000 ... R=0x0010)。
  * 0 を指定すると、そのフレームからすべてのボタンを離す。
  *
- * 出力: wram.bin(128KB) vram.bin(64KB) cgram.bin(512B) oam.bin(544B) と、標準出力に cpu の状態。
+ * 出力: wram.bin(128KB) vram.bin(64KB) cgram.bin(512B) oam.bin(544B)、
+ *       frame.bin(最後に描画された画面。512x480、1 ピクセル 4 バイトの XRGB)と、標準出力に cpu の状態。
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -115,6 +116,8 @@ int main(int argc, char** argv) {
   ok &= writeFile(argv[2], "vram.bin", vram, sizeof vram);
   ok &= writeFile(argv[2], "cgram.bin", snes->ppu->cgram, 0x200);
   ok &= writeFile(argv[2], "oam.bin", snes->ppu->oam, sizeof snes->ppu->oam);
+  snes_setPixels(snes, pixels); /* 現在の画面を pixels に書き出す */
+  ok &= writeFile(argv[2], "frame.bin", pixels, sizeof pixels);
   if (!ok) {
     fprintf(stderr, "出力ディレクトリに書き込めません: %s\n", argv[2]);
     return 1;
