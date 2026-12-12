@@ -84,6 +84,12 @@ internal/ast/       構文木
 internal/parser/    構文解析
 internal/types/     型検査で使う型の定義
 internal/check/    型検査
+internal/asm/      65816 のアセンブラ(命令エンコード・ラベル解決)
+internal/rom/      ROM イメージの組み立て(ヘッダ・ベクタ・チェックサム)
+internal/stdlib/   標準モジュールのデータ(組み込みフォント)
+internal/emutest/  エミュレータで ROM を動かすテスト用ヘルパー
+tools/snestest/    ヘッドレスのエミュレータ(LakeSnes を使うテスト用ツール)
+docs/              標準モジュールの仕様
 internal/manifest/  blanc.toml の読み込み
 internal/project/   パッケージの読み込み・雛形作成
 examples/           サンプル
@@ -94,4 +100,10 @@ examples/           サンプル
 ```
 go test ./...
 go run ./cmd/blc ast examples/hello/src/main.blc   # 構文木を表示
+
+# 生成した ROM をエミュレータで実際に動かすテストを有効にする(C コンパイラが必要)
+tools/snestest/build.sh
+go test ./...
 ```
+
+snestest をビルドしていない環境では、エミュレータを使うテストはスキップされます。
