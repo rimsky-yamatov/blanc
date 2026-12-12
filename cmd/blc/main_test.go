@@ -44,8 +44,6 @@ func TestNewThenBuildFindsPackageFromSubdir(t *testing.T) {
 	if code, _, stderr := runCLI("new", dir); code != 0 {
 		t.Fatalf("new: %s", stderr)
 	}
-	// 雛形の main.blc は標準モジュール(ppu)を使うので、コード生成が対応するまでは単純なものに置き換える
-	os.WriteFile(filepath.Join(dir, "src", "main.blc"), []byte("zp u8 a\nfn main() {\n  a = 1\n}\n"), 0o644)
 	wd, _ := os.Getwd()
 	defer os.Chdir(wd)
 	if err := os.Chdir(filepath.Join(dir, "src")); err != nil {
@@ -132,11 +130,24 @@ func TestBuildWritesValidROM(t *testing.T) {
 	}
 }
 
+func TestFreshPackageBuilds(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "fresh")
+	if code, _, stderr := runCLI("new", dir); code != 0 {
+		t.Fatal(stderr)
+	}
+	code, out, stderr := runCLI("build", dir)
+	if code != 0 || !strings.Contains(out, "build/fresh.sfc を出力しました") {
+		t.Errorf("blc new の雛形がビルドできません: code=%d out=%q stderr=%q", code, out, stderr)
+	}
+}
+
 func TestBuildReportsUnsupportedFeatures(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "uns")
-	runCLI("new", dir) // 雛形は ppu を使う(まだ未対応)
+	runCLI("new", dir)
+	src := "wram u8[4] a\nzp u8 b\nfn main() {\n  b = a[1]\n}\n"
+	os.WriteFile(filepath.Join(dir, "src", "main.blc"), []byte(src), 0o644)
 	code, _, stderr := runCLI("build", dir)
-	if code != 1 || !strings.Contains(stderr, "コード生成が未対応です") || !strings.Contains(stderr, "src/main.blc:") {
+	if code != 1 || !strings.Contains(stderr, "コード生成が未対応です") || !strings.Contains(stderr, "src/main.blc:4:") {
 		t.Errorf("code=%d stderr=%q", code, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "build", "uns.sfc")); err == nil {

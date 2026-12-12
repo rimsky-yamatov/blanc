@@ -156,6 +156,10 @@ joy.state(u8 port) -> u16
 | CGRAM 色 0〜3 | `ppu.mode(0)` が設定する(黒・白・白・白) |
 
 `ppu.mode` を呼ばなければ、VRAM・CGRAM・OAM とレジスタ(NMITIMEN を除く)には手を付けません。
+
+> **注意**:`ppu.print` と `dma.*` は、zp `$01` の画面状態を見て「VBlank を待つ必要があるか」を決めます。
+> `reg` で INIDISP(`$2100`)を直接書いて画面を点けたり消したりすると、この状態と食い違い、
+> VBlank を待たずに書いて表示が崩れることがあります。画面の表示・非表示は `ppu.screen_on` / `ppu.screen_off` で切り替えてください。
 OAM は `ppu` では使わないので、スプライトは自由に扱えます。
 
 ## 競合の検査
