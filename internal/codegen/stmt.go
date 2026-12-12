@@ -87,6 +87,9 @@ func (g *gen) storeTo(dst ast.Expr, value ast.Expr) {
 		return
 	}
 	t := g.info.Types[dst]
+	if o := g.objOf(dst); o != nil && o.Type != nil {
+		t = o.Type // 宣言の名前(var u8 x = ...)には式の型が記録されないので、変数の型を使う
+	}
 	sc, ok := scalarOf(t)
 	if !ok {
 		g.unsupported(dst.Pos(), "型 %v の代入", t)

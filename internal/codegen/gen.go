@@ -25,11 +25,16 @@ type gen struct {
 	fn       *check.FuncInfo
 	loops    []loop
 	retLabel string // 割り込みハンドラの終わり(return の飛び先)
-	temps    int    // 使用中の一時スロット数
+
+	used    map[string]bool // 呼び出された標準モジュールの関数(ランタイムを必要な分だけ出力する)
+	strings []string        // 文字列リテラルの内容(ラベル .str<番号>)
+	strIdx  map[string]int
+	temps   int // 使用中の一時スロット数
 }
 
 func newGen(info *check.Info, lay *Layout) *gen {
-	return &gen{info: info, lay: lay, a: asm.New(0x008000), m16: true}
+	return &gen{info: info, lay: lay, a: asm.New(0x008000), m16: true,
+		used: map[string]bool{}, strIdx: map[string]int{}}
 }
 
 // unsupported は、まだコード生成が対応していない構文を報告する。
@@ -92,6 +97,17 @@ func (g *gen) jcc(mn string, label string) {
 	g.a.Label(skip)
 }
 
+// strLabel は文字列リテラルの ROM 上のラベルを返す(同じ内容は 1 つにまとめる)。
+func (g *gen) strLabel(s string) string {
+	i, ok := g.strIdx[s]
+	if !ok {
+		i = len(g.strings)
+		g.strings = append(g.strings, s)
+		g.strIdx[s] = i
+	}
+	return fmt.Sprintf(".str%d", i)
+}
+
 // ===== 一時スロット =====
 
 // tempAlloc は一時スロットを 1 つ確保してそのアドレス(下位 WRAM)を返す。
@@ -151,13 +167,13 @@ func (g *gen) generate() {
 	g.startup()
 	g.nmiHandler()
 	g.irqHandler()
-	g.runtime()
 	for _, f := range g.info.Funcs {
 		if f.Handler != "" {
 			continue // ハンドラは NMI / IRQ の中に展開する
 		}
 		g.function(f)
 	}
+	g.runtime() // 使われた機能のランタイムだけを出力する(関数の生成が済んでから)
 	g.romData()
 }
 
@@ -200,6 +216,9 @@ func (g *gen) startup() {
 	g.emit("STA", asm.AbsAt(0x2115)) // VMAIN: $2119 への書き込みでアドレスを進める
 
 	g.clearWRAM()
+	g.setM(false)
+	g.emit("LDA", asm.I8(0x80)) // 画面は強制ブランク
+	g.emit("STA", asm.Dir(zpScreenState))
 
 	// 定数の初期値を持つ変数
 	for _, v := range g.info.Globals {
@@ -317,25 +336,6 @@ func (g *gen) irqHandler() {
 	g.op("RTI")
 }
 
-// ===== ランタイム =====
-
-func (g *gen) runtime() {
-	// wait_vblank:フレームカウンタが変わるまで待つ
-	g.a.Label("rt_wait_vblank")
-	g.m16 = true
-	g.setM(false)
-	g.emit("LDA", asm.Dir(zpFrameCounter))
-	g.a.Label(".wv")
-	g.emit("CMP", asm.Dir(zpFrameCounter))
-	g.emit("BEQ", asm.Branch(".wv"))
-	g.canon()
-	g.emit("RTL", asm.None)
-
-	// DMA の転送元に使う 0 のバイト
-	g.a.Label(".zero")
-	g.a.Byte(0)
-}
-
 // ===== 関数 =====
 
 func (g *gen) function(f *check.FuncInfo) {
@@ -372,6 +372,12 @@ func (g *gen) endBody() { g.fn = nil }
 // ===== ROM データ =====
 
 func (g *gen) romData() {
+	for i, str := range g.strings {
+		g.a.Label(fmt.Sprintf(".str%d", i))
+		g.a.Byte([]byte(str)...)
+		g.a.Byte(0)
+	}
+	g.runtimeData()
 	for _, o := range g.info.Globals {
 		if o.Place != ast.PlaceROM {
 			continue

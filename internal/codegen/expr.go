@@ -474,11 +474,134 @@ func (g *gen) builtinCall(o *check.Object, e *ast.CallExpr) {
 	if o.Module != "" {
 		name = o.Module + "." + o.Name
 	}
+	g.used[name] = true
 	switch name {
 	case "wait_vblank":
-		g.canon()
-		g.emit("JSL", asm.LongLabel("rt_wait_vblank", 0))
+		g.rtCall(lblWaitVBlank)
+	case "ppu.mode":
+		g.rtCall(lblPPUMode) // 引数は定数 0 だけ(型検査が保証する)
+	case "ppu.clear":
+		g.rtCall(lblPPUClear)
+	case "ppu.print":
+		g.storeBuiltinArgs(e, []argSpec{{argByte, zpArgX}, {argByte, zpArgY}, {argFar, zpArgPtr}})
+		g.rtCall(lblPPUPrint)
+	case "ppu.screen_on":
+		g.setM(false)
+		g.emit("LDA", asm.I8(0x0F))
+		g.emit("STA", asm.AbsAt(0x2100))
+		g.emit("STZ", asm.Dir(zpScreenState))
+	case "ppu.screen_off":
+		g.setM(false)
+		g.emit("LDA", asm.I8(0x8F))
+		g.emit("STA", asm.AbsAt(0x2100))
+		g.emit("LDA", asm.I8(0x80))
+		g.emit("STA", asm.Dir(zpScreenState))
+	case "joy.state":
+		g.expr(e.Args[0])
+		g.rtCall(lblJoyState)
+	case "joy.held":
+		g.joyHeld(e)
 	default:
-		g.unsupported(e.P, "%s(標準モジュールの関数は次の段階で対応します)", name)
+		g.unsupported(e.P, "%s(この標準モジュールの関数は次の段階で対応します)", name)
+	}
+}
+
+// rtCall はランタイムルーチンを JSL で呼ぶ。戻ったときは正規状態。
+func (g *gen) rtCall(label string) {
+	g.canon()
+	g.emit("JSL", asm.LongLabel(label, 0))
+	g.m16 = true
+}
+
+// joyHeld は joy.held(port, button) = (joy.state(port) & button) == button。
+func (g *gen) joyHeld(e *ast.CallExpr) {
+	g.used["joy.state"] = true // joy.state のランタイムを使う
+	tmp := g.tempAlloc(e.P)
+	g.expr(e.Args[1]) // ボタンのビット(u16)
+	g.setM(true)
+	g.emit("STA", asm.AbsAt(tmp))
+	g.expr(e.Args[0]) // ポート番号(u8)
+	g.rtCall(lblJoyState)
+	g.setM(true)
+	g.emit("AND", asm.AbsAt(tmp))
+	g.emit("CMP", asm.AbsAt(tmp))
+	pressed, end := g.label("held"), g.label("hend")
+	g.jcc("BEQ", pressed)
+	g.setM(false)
+	g.emit("LDA", asm.I8(0))
+	g.jmp(end)
+	g.place(pressed)
+	g.setM(false)
+	g.emit("LDA", asm.I8(1))
+	g.place(end)
+	g.tempFree()
+}
+
+// 標準モジュールの関数に渡す引数の種類。
+type argKind int
+
+const (
+	argByte argKind = iota // u8
+	argWord                // u16
+	argFar                 // far ポインタ(静的な参照)
+)
+
+type argSpec struct {
+	kind argKind
+	zp   int // 書き込み先の zp アドレス
+}
+
+// storeBuiltinArgs はランタイムルーチンに渡す引数を、zp の所定の場所に書き込む。
+func (g *gen) storeBuiltinArgs(e *ast.CallExpr, specs []argSpec) {
+	nested := false
+	for i, a := range e.Args {
+		if specs[i].kind != argFar && containsCall(a) {
+			nested = true
+		}
+	}
+	type held struct {
+		tmp  int
+		spec argSpec
+	}
+	var hs []held
+	store := func(spec argSpec, tmpAddr int, fromTemp bool) {
+		g.setM(spec.kind == argWord)
+		if fromTemp {
+			g.emit("LDA", asm.AbsAt(tmpAddr))
+		}
+		g.emit("STA", asm.Dir(spec.zp))
+	}
+	for i, a := range e.Args {
+		spec := specs[i]
+		if spec.kind == argFar {
+			continue // 後でまとめて(定数なので順序は関係ない)
+		}
+		g.expr(a)
+		g.setM(spec.kind == argWord)
+		if nested {
+			// 引数の評価の途中でほかの呼び出しが同じ zp を書き換えないよう、いったん退避する。
+			tmp := g.tempAlloc(a.Pos())
+			g.emit("STA", asm.AbsAt(tmp))
+			hs = append(hs, held{tmp, spec})
+		} else {
+			store(spec, 0, false)
+		}
+	}
+	for _, h := range hs {
+		store(h.spec, h.tmp, true)
+	}
+	for range hs {
+		g.tempFree()
+	}
+	for i, a := range e.Args {
+		if specs[i].kind != argFar {
+			continue
+		}
+		ref, ok := g.farRefOf(a)
+		if !ok {
+			g.unsupported(a.Pos(), "far ポインタの引数は、文字列リテラル・&変数・far *T(&変数) の形だけ対応しています")
+			return
+		}
+		g.storeFar(ref, specs[i].zp)
 	}
 }
