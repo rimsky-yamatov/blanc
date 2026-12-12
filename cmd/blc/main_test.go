@@ -44,13 +44,15 @@ func TestNewThenBuildFindsPackageFromSubdir(t *testing.T) {
 	if code, _, stderr := runCLI("new", dir); code != 0 {
 		t.Fatalf("new: %s", stderr)
 	}
+	// 雛形の main.blc は標準モジュール(ppu)を使うので、コード生成が対応するまでは単純なものに置き換える
+	os.WriteFile(filepath.Join(dir, "src", "main.blc"), []byte("zp u8 a\nfn main() {\n  a = 1\n}\n"), 0o644)
 	wd, _ := os.Getwd()
 	defer os.Chdir(wd)
 	if err := os.Chdir(filepath.Join(dir, "src")); err != nil {
 		t.Fatal(err)
 	}
 	_, out, stderr := runCLI("build")
-	if !strings.Contains(out, "型検査 OK") {
+	if !strings.Contains(out, "build/") || !strings.Contains(out, ".sfc を出力しました") {
 		t.Errorf("サブディレクトリから blanc.toml を見つけられません: out=%q err=%q", out, stderr)
 	}
 }
@@ -97,5 +99,47 @@ func TestBuildChecksEmbedFiles(t *testing.T) {
 	_, _, stderr = runCLI("build", dir)
 	if !strings.Contains(stderr, "assets/ の外") {
 		t.Errorf("assets 外の参照が通りました: %q", stderr)
+	}
+}
+
+func TestBuildWritesValidROM(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "rom")
+	runCLI("new", dir)
+	os.WriteFile(filepath.Join(dir, "src", "main.blc"), []byte("zp u8 a\nfn main() {\n  a = 1\n  loop { wait_vblank() }\n}\n"), 0o644)
+	code, out, stderr := runCLI("build", dir)
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%q", code, stderr)
+	}
+	if !strings.Contains(out, "build/rom.sfc を出力しました") {
+		t.Errorf("out = %q", out)
+	}
+	rom, err := os.ReadFile(filepath.Join(dir, "build", "rom.sfc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rom) != 128*1024 { // blanc.toml の既定は 1mbit
+		t.Errorf("ROM のサイズ: %d", len(rom))
+	}
+	// ヘッダのチェックサムと補数が整合している
+	h := rom[0x7FC0:]
+	comp := int(h[0x1C]) | int(h[0x1D])<<8
+	sum := int(h[0x1E]) | int(h[0x1F])<<8
+	if comp^sum != 0xFFFF {
+		t.Errorf("チェックサム %04X と補数 %04X", sum, comp)
+	}
+	if !strings.HasPrefix(string(h[:21]), "ROM") {
+		t.Errorf("タイトル: %q", h[:21])
+	}
+}
+
+func TestBuildReportsUnsupportedFeatures(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "uns")
+	runCLI("new", dir) // 雛形は ppu を使う(まだ未対応)
+	code, _, stderr := runCLI("build", dir)
+	if code != 1 || !strings.Contains(stderr, "コード生成が未対応です") || !strings.Contains(stderr, "src/main.blc:") {
+		t.Errorf("code=%d stderr=%q", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "build", "uns.sfc")); err == nil {
+		t.Error("未対応なのに ROM が出力されています")
 	}
 }

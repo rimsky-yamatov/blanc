@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 
 	"github.com/rimsky-yamatov/blanc/internal/ast"
+	"github.com/rimsky-yamatov/blanc/internal/check"
+	"github.com/rimsky-yamatov/blanc/internal/codegen"
 	"github.com/rimsky-yamatov/blanc/internal/manifest"
 	"github.com/rimsky-yamatov/blanc/internal/parser"
 	"github.com/rimsky-yamatov/blanc/internal/project"
@@ -217,17 +219,48 @@ func loadPackage(dirArg string, stderr io.Writer) (*project.Package, error) {
 	return pkg, nil
 }
 
-// checkPackage はパッケージを型検査し、エラーがあれば表示して exitError を返す。
-func checkPackage(pkg *project.Package, stderr io.Writer) error {
-	_, errs := pkg.Check()
-	if len(errs) == 0 {
-		return nil
-	}
+// reportErrors はエラーを表示して exitError を返す。
+func reportErrors(errs []error, stderr io.Writer) error {
 	for _, e := range errs {
 		fmt.Fprintln(stderr, e)
 	}
 	fmt.Fprintf(stderr, "\n%d 件のエラーがあります\n", len(errs))
 	return exitError{1}
+}
+
+// checkPackage はパッケージを型検査する。エラーがあれば表示して exitError を返す。
+func checkPackage(pkg *project.Package, stderr io.Writer) (*check.Info, error) {
+	info, errs := pkg.Check()
+	if len(errs) > 0 {
+		return nil, reportErrors(errs, stderr)
+	}
+	return info, nil
+}
+
+// buildPackage は型検査とコード生成を行い、build/<名前>.sfc を書き出す。
+func buildPackage(pkg *project.Package, stdout, stderr io.Writer) error {
+	info, err := checkPackage(pkg, stderr)
+	if err != nil {
+		return err
+	}
+	res, errs := codegen.Compile(info, pkg.Manifest)
+	if len(errs) > 0 {
+		return reportErrors(errs, stderr)
+	}
+	out := pkg.OutputPath()
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(out, res.ROM, 0o644); err != nil {
+		return err
+	}
+	rel, relErr := filepath.Rel(pkg.Dir, out)
+	if relErr != nil {
+		rel = out
+	}
+	fmt.Fprintf(stdout, "%s: %s を出力しました(コード %d バイト、ROM %d KB)\n",
+		pkg.Manifest.Package.Name, filepath.ToSlash(rel), res.CodeSize, len(res.ROM)/1024)
+	return nil
 }
 
 func cmdBuild(args []string, stdout, stderr io.Writer) error {
@@ -241,11 +274,7 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := checkPackage(pkg, stderr); err != nil {
-		return err
-	}
-	fmt.Fprintf(stdout, "%s: 型検査 OK(%d モジュール)\n", pkg.Manifest.Package.Name, len(pkg.Modules))
-	return errors.New("ROM の生成はまだ実装されていません(コード生成は次のマイルストーンです)")
+	return buildPackage(pkg, stdout, stderr)
 }
 
 func cmdRun(args []string, stdout, stderr io.Writer) error {
@@ -261,7 +290,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := checkPackage(pkg, stderr); err != nil {
+	if err := buildPackage(pkg, stdout, stderr); err != nil {
 		return err
 	}
 	return errors.New("blc run はまだ実装されていません(ROM 生成の後に実装します)")
