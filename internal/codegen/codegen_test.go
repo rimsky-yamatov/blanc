@@ -392,7 +392,7 @@ func TestUnsupportedFeaturesAreReported(t *testing.T) {
 		{"mul", "zp u8 a\nwram u8 b = 3\nfn main() { a = b * 2 }\n"},
 		{"asm", "fn main() {\n asm { nop }\n}\n"},
 		{"index", "wram u8[4] t\nzp u8 a\nfn main() { a = t[1] }\n"},
-		{"ppu", "use ppu\nfn main() { ppu.screen_on() }\n"},
+		{"dma", "use dma\nrom u8[] d = [1]\nfn main() { dma.oam(&d[0]) }\n"},
 	}
 	for _, c := range cases {
 		f, _ := parser.ParseFile("main.blc", []byte(c.src))
