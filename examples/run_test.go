@@ -248,3 +248,13 @@ func TestExampleBanks(t *testing.T) {
 	check(emutest.Run(t, rom, startupFrames+20), l1, "level1")
 	check(emutest.Run(t, rom, startupFrames+200), l2, "level2")
 }
+
+func TestExampleInlineAsm(t *testing.T) {
+	r := emutest.Run(t, buildExample(t, "inline_asm"), startupFrames+60)
+	if row := tilemapRow(r, 12); !strings.HasPrefix(row[6:], "INLINE ASSEMBLY") {
+		t.Errorf("12 行目 = %q", row)
+	}
+	if r.LitAll() == 0 {
+		t.Error("何も表示されていません(フェードインが終わっていない)")
+	}
+}

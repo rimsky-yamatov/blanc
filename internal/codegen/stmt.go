@@ -50,7 +50,7 @@ func (g *gen) stmt(s ast.Stmt) {
 	case *ast.ReturnStmt:
 		g.returnStmt(s)
 	case *ast.AsmStmt:
-		g.unsupported(s.P, "asm ブロック(次の段階で対応します)")
+		g.asmBlock(s)
 	default:
 		g.unsupported(s.Pos(), "この文(%T)", s)
 	}
