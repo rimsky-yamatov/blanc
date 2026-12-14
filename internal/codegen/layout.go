@@ -49,6 +49,7 @@ type Place struct {
 	Kind PlaceKind
 	Addr int    // PlaceDP / PlaceAbs / PlaceLong のアドレス
 	Sym  string // PlaceROM のラベル名
+	Bank int    // PlaceROM を置くバンク(@bank、指定なしは 0)
 }
 
 // Layout は全変数の配置結果。
@@ -96,7 +97,11 @@ func Assign(info *check.Info) (*Layout, error) {
 			l.Places[g] = &Place{Kind: PlaceLong, Addr: l.FarEnd}
 			l.FarEnd += g.Type.Size()
 		case ast.PlaceROM:
-			l.Places[g] = &Place{Kind: PlaceROM, Sym: romSym(g)}
+			bank := g.Bank
+			if bank < 0 {
+				bank = 0
+			}
+			l.Places[g] = &Place{Kind: PlaceROM, Sym: romSym(g), Bank: bank}
 		}
 	}
 	for _, f := range info.Funcs {

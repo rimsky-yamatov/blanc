@@ -243,7 +243,7 @@ func buildPackage(pkg *project.Package, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	res, errs := codegen.Compile(info, pkg.Manifest)
+	res, errs := codegen.Compile(info, pkg.Manifest, codegen.WithAssets(pkg.ReadAsset))
 	if len(errs) > 0 {
 		return reportErrors(errs, stderr)
 	}

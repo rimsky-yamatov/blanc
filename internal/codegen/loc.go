@@ -157,6 +157,9 @@ func (g *gen) operand(a *access, k int) asm.Operand {
 		case PlaceLong:
 			return asm.LongXAt(p.Addr + a.off + k)
 		case PlaceROM:
+			if p.Bank != 0 {
+				return asm.LongXLabel(p.Sym, a.off+k)
+			}
 			return asm.AbsXLabel(p.Sym, a.off+k)
 		}
 		panic("codegen: X 添字で参照できない配置")

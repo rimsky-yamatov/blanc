@@ -24,9 +24,17 @@ type VarInfo struct {
 	Size int
 }
 
+// Option はコンパイルの設定。
+type Option func(*gen)
+
+// WithAssets は embed "ファイル" の読み込み方を指定する(path は embed に書かれたパス)。
+func WithAssets(read func(path string) ([]byte, error)) Option {
+	return func(g *gen) { g.assets = read }
+}
+
 // Compile は型検査済みのプログラムから ROM を作る。
 // 未対応の構文があるときは、誤った ROM を出さずにエラーを返す。
-func Compile(info *check.Info, m *manifest.Manifest) (*Result, []error) {
+func Compile(info *check.Info, m *manifest.Manifest, opts ...Option) (*Result, []error) {
 	if info.Main == nil {
 		return nil, []error{fmt.Errorf("fn main がありません")}
 	}
@@ -35,24 +43,34 @@ func Compile(info *check.Info, m *manifest.Manifest) (*Result, []error) {
 		return nil, []error{err}
 	}
 	g := newGen(info, lay)
+	for _, o := range opts {
+		o(g)
+	}
 	g.generate()
 	if len(g.errs) > 0 {
 		return nil, g.errs
-	}
-	code, err := g.a.Finish()
-	if err != nil {
-		return nil, []error{err}
-	}
-	limit := rom.ReservedStart - rom.BankBase
-	if len(code) > limit {
-		return nil, []error{fmt.Errorf("コードとデータが %d バイトで、バンク 0 の %d バイトに収まりません(複数バンクへの配置は未対応です)", len(code), limit)}
 	}
 	im, err := rom.New(m.ROM.SizeInBytes())
 	if err != nil {
 		return nil, []error{err}
 	}
-	if err := im.Write(0, rom.BankBase, code); err != nil {
-		return nil, []error{err}
+	codeSize := 0
+	for bank, a := range g.banks {
+		code, err := a.Finish()
+		if err != nil {
+			return nil, []error{err}
+		}
+		limit := rom.BankSize
+		if bank == 0 {
+			limit = rom.ReservedStart - rom.BankBase
+			codeSize = len(code)
+		}
+		if len(code) > limit {
+			return nil, []error{fmt.Errorf("バンク %d のコードとデータが %d バイトで、収まる %d バイトを超えています(@bank(n) で別のバンクに分けてください)", bank, len(code), limit)}
+		}
+		if err := im.Write(bank, rom.BankBase, code); err != nil {
+			return nil, []error{err}
+		}
 	}
 	region := rom.NTSC
 	if m.ROM.Region == "pal" {
@@ -62,7 +80,7 @@ func Compile(info *check.Info, m *manifest.Manifest) (*Result, []error) {
 		return nil, []error{err}
 	}
 	addr := func(name string) uint16 {
-		a, ok := g.a.Address(name)
+		a, ok := g.asmFor(0).Address(name)
 		if !ok {
 			panic("ベクタのラベルがありません: " + name)
 		}
@@ -80,5 +98,5 @@ func Compile(info *check.Info, m *manifest.Manifest) (*Result, []error) {
 		}
 		vars[o.FullName()] = VarInfo{Addr: p.Addr & 0x1FFFF, Size: o.Type.Size()}
 	}
-	return &Result{ROM: im.Finalize(), CodeSize: len(code), Vars: vars}, nil
+	return &Result{ROM: im.Finalize(), CodeSize: codeSize, Vars: vars}, nil
 }

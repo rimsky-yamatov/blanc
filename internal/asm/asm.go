@@ -84,6 +84,12 @@ func Imm8High(label string, off int) Operand {
 	return Operand{Mode: Imm8, Label: label, Value: off, pick: pickHigh}
 }
 
+// Imm16Bank はラベルのアドレスのバンクバイトを 16 ビット即値(上位バイトは 0)にする。
+// LDX #bank / STX で、A を使わずにバンクを zp へ書くのに使う。
+func Imm16Bank(label string, off int) Operand {
+	return Operand{Mode: Imm16, Label: label, Value: off, pick: pickBank}
+}
+
 // Imm8Bank はラベルのアドレスのバンクバイト(bit 16〜23)を 8 ビット即値にする。
 func Imm8Bank(label string, off int) Operand {
 	return Operand{Mode: Imm8, Label: label, Value: off, pick: pickBank}
@@ -116,6 +122,9 @@ type Asm struct {
 	labels map[string]uint32
 	fixups []fixup
 	errs   []error
+
+	// Extern は、この領域にないラベル(別のバンクのラベル)のアドレスを引く。nil なら引かない。
+	Extern func(name string) (uint32, bool)
 }
 
 // New は origin(24 ビットの CPU アドレス)から始まる領域を作る。
@@ -230,6 +239,9 @@ func (a *Asm) Op(mn string) { a.Emit(mn, None) }
 func (a *Asm) Finish() ([]byte, error) {
 	for _, f := range a.fixups {
 		target, ok := a.labels[f.label]
+		if !ok && a.Extern != nil {
+			target, ok = a.Extern(f.label)
+		}
 		if !ok {
 			a.errs = append(a.errs, fmt.Errorf("asm: ラベル %q が定義されていません(%s)", f.label, f.line))
 			continue

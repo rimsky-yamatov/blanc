@@ -97,6 +97,12 @@ func (g *gen) setFarBank(bank int) {
 	g.emit("STX", asm.Dir(zpFarBank))
 }
 
+// setFarBankLabel は zpFarBank に、ROM のラベルのバンクを書く。A は壊さない。
+func (g *gen) setFarBankLabel(label string, off int) {
+	g.emit("LDX", asm.Imm16Bank(label, off))
+	g.emit("STX", asm.Dir(zpFarBank))
+}
+
 // load は場所(変数・要素・フィールド・ポインタの先)の値を A に読む。
 func (g *gen) load(e ast.Expr, sc scalar) {
 	l, ok := g.resolve(e)
@@ -167,7 +173,7 @@ func (g *gen) addrOf(e *ast.UnaryExpr, sc scalar) {
 	bank := 0
 	switch p.Kind {
 	case PlaceROM:
-		base = asm.Imm16Label(p.Sym, l.off) // ROM は当面バンク 0 だけ
+		base = asm.Imm16Label(p.Sym, l.off)
 	case PlaceStack:
 		base = asm.I16(1 + p.Addr + l.off) // g.pushed は下で足す
 	case PlaceLong:
@@ -177,7 +183,11 @@ func (g *gen) addrOf(e *ast.UnaryExpr, sc scalar) {
 		base = asm.I16(p.Addr + l.off)
 	}
 	if far {
-		g.setFarBank(bank)
+		if p.Kind == PlaceROM {
+			g.setFarBankLabel(p.Sym, l.off)
+		} else {
+			g.setFarBank(bank)
+		}
 	}
 	stack := p.Kind == PlaceStack
 	if len(l.dyn) > 0 {
@@ -657,7 +667,7 @@ func (g *gen) cast(e *ast.CastExpr, to scalar) {
 // loadFarRef は静的な far 参照のアドレスを A とバンク(zpFarBank)に読む。
 func (g *gen) loadFarRef(r farRef) {
 	if r.label != "" {
-		g.setFarBank(0) // ROM は当面バンク 0 だけ
+		g.setFarBankLabel(r.label, r.off)
 		g.setM(true)
 		g.emit("LDA", asm.Imm16Label(r.label, r.off))
 		return

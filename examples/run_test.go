@@ -1,6 +1,7 @@
 package examples
 
 import (
+	"os"
 	"strings"
 	"testing"
 
@@ -23,7 +24,7 @@ func buildExample(t *testing.T, name string) []byte {
 	for _, e := range errs {
 		t.Fatal(e)
 	}
-	res, errs := codegen.Compile(info, pkg.Manifest)
+	res, errs := codegen.Compile(info, pkg.Manifest, codegen.WithAssets(pkg.ReadAsset))
 	for _, e := range errs {
 		t.Error(e)
 	}
@@ -217,4 +218,33 @@ func TestExampleTables(t *testing.T) {
 	if a.LitAll() == 0 || string(a.Frame) == string(b.Frame) {
 		t.Error("文字が表示されていない、または揺れていません")
 	}
+}
+
+// banks:embed したデータをバンク 2 / 3 から読み、バンク 4 のコードで展開して、画面に描く。
+func TestExampleBanks(t *testing.T) {
+	rom := buildExample(t, "banks")
+	l1, err := os.ReadFile("banks/assets/level1.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rle, err := os.ReadFile("banks/assets/level2.rle")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var l2 []byte
+	for i := 0; i+1 < len(rle) && rle[i] != 0; i += 2 {
+		for k := 0; k < int(rle[i]); k++ {
+			l2 = append(l2, rle[i+1])
+		}
+	}
+	check := func(r *emutest.Result, want []byte, name string) {
+		for y := 0; y < 28; y++ {
+			if got, w := tilemapRow(r, y), string(want[y*32:y*32+32]); got != w {
+				t.Errorf("%s: %d 行目 = %q, want %q", name, y, got, w)
+				return
+			}
+		}
+	}
+	check(emutest.Run(t, rom, startupFrames+20), l1, "level1")
+	check(emutest.Run(t, rom, startupFrames+200), l2, "level2")
 }

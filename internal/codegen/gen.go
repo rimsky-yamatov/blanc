@@ -13,12 +13,15 @@ import (
 // loop は break / continue の飛び先。
 type loop struct{ brk, cont string }
 
-// gen はコード生成の状態。コードはすべてバンク 0($00:8000〜)に出力する。
+// gen はコード生成の状態。コードとデータは、既定ではバンク 0($00:8000〜)に出力する。
+// @bank(n) を付けた関数と rom データは、バンク n($0n:8000〜)に出力する。
 type gen struct {
-	info *check.Info
-	lay  *Layout
-	a    *asm.Asm
-	errs []error
+	info   *check.Info
+	lay    *Layout
+	a      *asm.Asm // いま出力している領域(バンクごとに 1 つ)
+	banks  map[int]*asm.Asm
+	assets func(path string) ([]byte, error)
+	errs   []error
 
 	m16      bool // いま A が 16 ビットか(コンパイラの静的な追跡)
 	nlabel   int
@@ -34,8 +37,28 @@ type gen struct {
 }
 
 func newGen(info *check.Info, lay *Layout) *gen {
-	return &gen{info: info, lay: lay, a: asm.New(0x008000), m16: true,
+	g := &gen{info: info, lay: lay, m16: true, banks: map[int]*asm.Asm{},
 		used: map[string]bool{}, strIdx: map[string]int{}}
+	g.a = g.asmFor(0)
+	return g
+}
+
+// asmFor はバンク bank の出力先を返す(なければ作る)。別のバンクのラベルは、ほかのバンクから引く。
+func (g *gen) asmFor(bank int) *asm.Asm {
+	if a, ok := g.banks[bank]; ok {
+		return a
+	}
+	a := asm.New(uint32(bank)<<16 | 0x8000)
+	a.Extern = func(name string) (uint32, bool) {
+		for _, o := range g.banks {
+			if v, ok := o.Address(name); ok {
+				return v, true
+			}
+		}
+		return 0, false
+	}
+	g.banks[bank] = a
+	return a
 }
 
 // unsupported は、まだコード生成が対応していない構文を報告する。
@@ -141,6 +164,9 @@ func placeOperand(p *Place, off int) asm.Operand {
 	case PlaceLong:
 		return asm.LongAt(p.Addr + off)
 	case PlaceROM:
+		if p.Bank != 0 {
+			return asm.LongLabel(p.Sym, off) // DBR は 0 なので、別のバンクのデータは 24 ビットで参照する
+		}
 		return asm.AbsLabel(p.Sym, off)
 	}
 	panic("不明な配置")
@@ -348,6 +374,11 @@ func (g *gen) irqHandler() {
 // ===== 関数 =====
 
 func (g *gen) function(f *check.FuncInfo) {
+	prev := g.a
+	if f.Bank > 0 {
+		g.a = g.asmFor(f.Bank)
+	}
+	defer func() { g.a = prev }()
 	g.a.Label(fnLabel(f))
 	g.m16 = true
 	g.beginBody(f)
@@ -395,6 +426,7 @@ func (g *gen) endBody() { g.fn = nil }
 // ===== ROM データ =====
 
 func (g *gen) romData() {
+	g.a = g.asmFor(0)
 	for i, str := range g.strings {
 		g.a.Label(fmt.Sprintf(".str%d", i))
 		g.a.Byte([]byte(str)...)
@@ -405,6 +437,7 @@ func (g *gen) romData() {
 		if o.Place != ast.PlaceROM {
 			continue
 		}
+		g.a = g.asmFor(g.lay.Places[o].Bank)
 		g.a.Label(romSym(o))
 		switch init := o.Init.(type) {
 		case *ast.StringLit:
@@ -421,7 +454,16 @@ func (g *gen) romData() {
 				g.constData(elem, c, e.Pos())
 			}
 		case *ast.EmbedExpr:
-			g.unsupported(init.P, "embed(次の段階で対応します)")
+			if g.assets == nil {
+				g.unsupported(init.P, "embed(アセットを読めません)")
+				break
+			}
+			data, err := g.assets(init.Path)
+			if err != nil {
+				g.errs = append(g.errs, fmt.Errorf("%s: embed %q を読めません: %v", init.P, init.Path, err))
+				break
+			}
+			g.a.Byte(data...)
 		default:
 			if o.Value != nil {
 				g.constData(o.Type, o.Value, o.Pos)

@@ -185,6 +185,14 @@ func (p *Package) Check() (*check.Info, []error) {
 	})
 }
 
+// ReadAsset は assets/ 以下のファイルの内容を返す(embed 用)。assets/ の外は参照できない。
+func (p *Package) ReadAsset(path string) ([]byte, error) {
+	if _, err := p.embedSize(path); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(p.AssetsDir(), filepath.Clean(filepath.FromSlash(path))))
+}
+
 // embedSize は assets/ 以下のファイルの大きさを返す。assets/ の外は参照できない。
 func (p *Package) embedSize(path string) (int, error) {
 	clean := filepath.Clean(filepath.FromSlash(path))
