@@ -79,25 +79,45 @@ func (g *gen) ifStmt(s *ast.IfStmt) {
 	g.place(end)
 }
 
-// storeTo は値 value を評価して、名前 dst の静的な変数に書き込む。
+// storeTo は値 value を評価して、場所 dst に書き込む。
+// 場所が静的なら値を A に求めて直接書く。添字やポインタがあるときは、それらの計算が A・X・Y を
+// 使うので、値を先に評価して(必要なら一時領域に退避して)から場所を準備する。
 func (g *gen) storeTo(dst ast.Expr, value ast.Expr) {
-	p, ok := g.varPlace(dst)
+	l, ok := g.resolve(dst)
 	if !ok {
-		g.unsupported(dst.Pos(), "この代入先(配列の要素・構造体のフィールド・ポインタの先・rec 関数のローカル)")
+		g.unsupported(dst.Pos(), "この代入先")
 		return
 	}
-	t := g.info.Types[dst]
-	if o := g.objOf(dst); o != nil && o.Type != nil {
-		t = o.Type // 宣言の名前(var u8 x = ...)には式の型が記録されないので、変数の型を使う
-	}
-	sc, ok := scalarOf(t)
+	sc, ok := scalarOf(l.typ)
 	if !ok {
-		g.unsupported(dst.Pos(), "型 %v の代入", t)
+		g.unsupported(dst.Pos(), "型 %v の代入", l.typ)
+		return
+	}
+	if l.simple() {
+		g.expr(value)
+		g.storeAcc(g.prepare(l), sc)
+		return
+	}
+	if sc.size == 3 {
+		g.unsupported(dst.Pos(), "配列の要素・ポインタの先への 3 バイトの値(far ポインタ・u24)の書き込み。いったん変数に入れて、変数から代入してください")
+		return
+	}
+	wide := sc.wide()
+	if opnd, ok := g.direct(value, wide); ok {
+		// 値の読み込みは X・Y・zpPtr を使わないので、場所の準備のあとで読める
+		acc := g.prepare(l)
+		g.setM(wide)
+		g.emit("LDA", opnd)
+		g.emit("STA", g.operand(acc, 0))
 		return
 	}
 	g.expr(value)
-	g.setM(sc.size == 2)
-	g.emit("STA", placeOperand(p, 0))
+	g.setM(wide)
+	tmp := g.saveTemp(dst.Pos())
+	acc := g.prepare(l)
+	g.popTempA(tmp)
+	g.setM(wide)
+	g.emit("STA", g.operand(acc, 0))
 }
 
 var compoundOps = map[token.Kind]token.Kind{
@@ -113,7 +133,11 @@ func (g *gen) assign(s *ast.AssignStmt) {
 		g.storeTo(s.LHS, s.RHS)
 		return
 	}
-	// x op= y は x = x op y と同じ(左辺は静的な変数だけなので、二重に評価しても副作用はない)。
+	// x op= y は x = x op y と同じ。左辺を 2 回評価するので、関数呼び出しを含む左辺は受け付けない。
+	if containsCall(s.LHS) {
+		g.unsupported(s.P, "関数呼び出しを含む左辺の複合代入(%s)。添字を先に変数へ入れてください", s.Op)
+		return
+	}
 	bin := &ast.BinaryExpr{P: s.P, Op: compoundOps[s.Op], X: s.LHS, Y: s.RHS}
 	g.info.Types[bin] = g.info.Types[s.LHS]
 	g.storeTo(s.LHS, bin)
@@ -146,5 +170,6 @@ func (g *gen) returnStmt(s *ast.ReturnStmt) {
 		g.expr(s.Value)
 	}
 	g.canon()
+	g.releaseFrame()
 	g.emit("RTL", asm.None)
 }

@@ -5,6 +5,7 @@ import (
 	"github.com/rimsky-yamatov/blanc/internal/ast"
 	"github.com/rimsky-yamatov/blanc/internal/check"
 	"github.com/rimsky-yamatov/blanc/internal/token"
+	"github.com/rimsky-yamatov/blanc/internal/types"
 )
 
 // objOf は識別子またはモジュールメンバー(player.x)が指す実体を返す。
@@ -18,7 +19,7 @@ func (g *gen) objOf(e ast.Expr) *check.Object {
 	return nil
 }
 
-// varPlace は式が静的な場所にある変数なら、その配置を返す。
+// varPlace は式が名前で参照する変数なら、その配置を返す。
 func (g *gen) varPlace(e ast.Expr) (*Place, bool) {
 	o := g.objOf(e)
 	if o == nil {
@@ -38,12 +39,13 @@ func (g *gen) direct(e ast.Expr, wide bool) (asm.Operand, bool) {
 		return g.imm(constBits(c, g.info.Types[e]), wide), true
 	}
 	if p, ok := g.varPlace(e); ok && p.Kind != PlaceROM {
-		return placeOperand(p, 0), true
+		return g.opAt(p, 0), true
 	}
 	return asm.Operand{}, false
 }
 
 // expr は式を評価して、結果を A に置く。評価後の A の幅は、式の型に合わせた状態になる。
+// 3 バイトの値(u24・far ポインタ)は、下位 16 ビットが A、バンクが zpFarBank に入る。
 func (g *gen) expr(e ast.Expr) {
 	t := g.info.Types[e]
 	sc, ok := scalarOf(t)
@@ -51,38 +53,76 @@ func (g *gen) expr(e ast.Expr) {
 		g.unsupported(e.Pos(), "型 %v の式", t)
 		return
 	}
-	wide := sc.size == 2
+	wide := sc.wide()
 	if c := g.info.Consts[e]; c != nil {
-		g.setM(wide)
-		g.emit("LDA", g.imm(constBits(c, t), wide))
+		g.constToA(c, t, sc)
 		return
 	}
-	switch e := e.(type) {
-	case *ast.Ident, *ast.FieldExpr:
-		if p, ok := g.varPlace(e); ok {
-			g.setM(wide)
-			g.emit("LDA", placeOperand(p, 0))
-		} else {
-			g.unsupported(e.Pos(), "この変数の読み出し(配列・構造体・rec 関数のローカル)")
-		}
+	switch x := e.(type) {
+	case *ast.Ident, *ast.FieldExpr, *ast.IndexExpr:
+		g.load(e, sc)
 	case *ast.UnaryExpr:
-		g.unary(e, sc)
+		g.unary(x, sc)
 	case *ast.BinaryExpr:
-		g.binary(e, sc)
+		g.binary(x, sc)
 	case *ast.CallExpr:
-		g.call(e)
+		g.call(x)
 	case *ast.CastExpr:
-		g.cast(e, sc)
+		g.cast(x, sc)
+	case *ast.StringLit:
+		g.loadFarRef(farRef{label: g.strLabel(x.Value)})
 	default:
 		g.unsupported(e.Pos(), "この式(%T)", e)
 	}
 	g.setM(wide)
 }
 
+// constToA は定数を A に読む(3 バイトの値はバンクも)。
+func (g *gen) constToA(c *check.Value, t types.Type, sc scalar) {
+	bits := constBits(c, t)
+	if sc.size == 3 {
+		g.setFarBank(int(bits>>16) & 0xFF)
+	}
+	g.setM(sc.wide())
+	g.emit("LDA", g.imm(bits, sc.wide()))
+}
+
+// setFarBank は zpFarBank に定数のバンクを書く。A は壊さない(X を使う)。
+func (g *gen) setFarBank(bank int) {
+	if bank == 0 {
+		g.emit("STZ", asm.Dir(zpFarBank))
+		return
+	}
+	g.emit("LDX", asm.I16(bank))
+	g.emit("STX", asm.Dir(zpFarBank))
+}
+
+// load は場所(変数・要素・フィールド・ポインタの先)の値を A に読む。
+func (g *gen) load(e ast.Expr, sc scalar) {
+	l, ok := g.resolve(e)
+	if !ok {
+		g.unsupported(e.Pos(), "この式の読み出し(%T)", e)
+		return
+	}
+	g.loadAcc(g.prepare(l), sc)
+}
+
 // ===== 単項演算 =====
 
 func (g *gen) unary(e *ast.UnaryExpr, sc scalar) {
-	wide := sc.size == 2
+	switch e.Op {
+	case token.STAR:
+		g.load(e, sc)
+		return
+	case token.AMP:
+		g.addrOf(e, sc)
+		return
+	}
+	if sc.size == 3 {
+		g.unsupported(e.P, "u24・far ポインタの演算 %s", e.Op)
+		return
+	}
+	wide := sc.wide()
 	mask := int64(0xFF)
 	if wide {
 		mask = 0xFFFF
@@ -102,7 +142,98 @@ func (g *gen) unary(e *ast.UnaryExpr, sc scalar) {
 		g.setM(false)
 		g.emit("EOR", asm.I8(1))
 	default:
-		g.unsupported(e.P, "単項演算子 %s(ポインタの参照外しとアドレス取得は次の段階で対応します)", e.Op)
+		g.unsupported(e.P, "単項演算子 %s", e.Op)
+	}
+}
+
+// addrOf は &場所 を評価する。near ポインタは A、far ポインタは A とバンク(zpFarBank)になる。
+func (g *gen) addrOf(e *ast.UnaryExpr, sc scalar) {
+	if ref, ok := g.farRefOf(e); ok && sc.size == 3 {
+		g.loadFarRef(ref)
+		return
+	}
+	l, ok := g.resolve(e.X)
+	if !ok {
+		g.unsupported(e.P, "このアドレスの取得")
+		return
+	}
+	far := sc.size == 3
+	if l.kind == lPtr {
+		g.addrOfPtr(l, far)
+		return
+	}
+	p := l.place
+	var base asm.Operand
+	bank := 0
+	switch p.Kind {
+	case PlaceROM:
+		base = asm.Imm16Label(p.Sym, l.off) // ROM は当面バンク 0 だけ
+	case PlaceStack:
+		base = asm.I16(1 + p.Addr + l.off) // g.pushed は下で足す
+	case PlaceLong:
+		base = asm.I16((p.Addr + l.off) & 0xFFFF)
+		bank = (p.Addr + l.off) >> 16
+	default:
+		base = asm.I16(p.Addr + l.off)
+	}
+	if far {
+		g.setFarBank(bank)
+	}
+	stack := p.Kind == PlaceStack
+	if len(l.dyn) > 0 {
+		g.dynOffset(l.dyn)
+		if stack {
+			g.emit("STA", asm.Dir(zpTmp))
+			g.op("TSC")
+			g.op("CLC")
+			g.emit("ADC", asm.Dir(zpTmp))
+		}
+		g.op("CLC")
+	} else {
+		g.setM(true)
+		if stack {
+			g.op("TSC")
+		}
+		g.op("CLC")
+	}
+	if stack {
+		base.Value += g.pushed
+	}
+	if len(l.dyn) == 0 && !stack {
+		g.emit("LDA", base)
+		return
+	}
+	g.emit("ADC", base)
+}
+
+// addrOfPtr は &p[i]・&p.f・&*p のように、ポインタを基準にしたアドレスを求める。
+func (g *gen) addrOfPtr(l *loc, far bool) {
+	if len(l.dyn) == 0 {
+		g.expr(l.ptr)
+		if l.off != 0 {
+			g.addToPtr(asm.I16(l.off), far)
+		}
+		return
+	}
+	g.dynOffset(l.dyn)
+	held := g.saveTemp(l.ptr.Pos())
+	g.expr(l.ptr)
+	g.addToPtr(g.takeTemp(held), far)
+	if l.off != 0 {
+		g.addToPtr(asm.I16(l.off), far)
+	}
+}
+
+// addToPtr はポインタ(A、far ならバンクも)に op を足す。far のときはバンクへ繰り上げる。
+func (g *gen) addToPtr(op asm.Operand, far bool) {
+	g.setM(true)
+	g.op("CLC")
+	g.emit("ADC", op)
+	if far {
+		skip := g.label("pc")
+		g.emit("BCC", asm.Branch(skip))
+		g.emit("INC", asm.Dir(zpFarBank))
+		g.a.Label(skip)
 	}
 }
 
@@ -113,16 +244,22 @@ var arithOps = map[token.Kind]string{
 }
 
 func (g *gen) binary(e *ast.BinaryExpr, sc scalar) {
-	wide := sc.size == 2
+	wide := sc.wide()
 	switch e.Op {
 	case token.LAND, token.LOR, token.EQ, token.NEQ, token.LT, token.GT, token.LTE, token.GTE:
 		g.boolValue(e)
 		return
+	}
+	if sc.size == 3 {
+		g.unsupported(e.P, "u24・far ポインタの演算 %s", e.Op)
+		return
+	}
+	switch e.Op {
 	case token.SHL, token.SHR:
 		g.shift(e, sc)
 		return
 	case token.STAR, token.SLASH, token.PERCENT:
-		g.unsupported(e.P, "乗算・除算・剰余(次の段階で対応します)")
+		g.mulDiv(e, sc)
 		return
 	}
 	mn, ok := arithOps[e.Op]
@@ -145,24 +282,23 @@ func (g *gen) binary(e *ast.BinaryExpr, sc scalar) {
 		g.emit(mn, opnd)
 		return
 	}
-	// 右辺が単純でないときは、右辺を先に評価して一時スロットに退避する。
-	tmp := g.tempAlloc(e.P)
+	// 右辺が単純でないときは、右辺を先に評価して一時領域に退避する。
 	g.expr(e.Y)
 	g.setM(wide)
-	g.emit("STA", asm.AbsAt(tmp))
+	tmp := g.saveTemp(e.P)
 	g.expr(e.X)
+	opnd := g.takeTemp(tmp)
 	g.setM(wide)
 	pre()
-	g.emit(mn, asm.AbsAt(tmp))
-	g.tempFree()
+	g.emit(mn, opnd)
 }
 
-// shift は定数のシフト量だけに対応する(命令を量だけ繰り返す)。
+// shift は定数のシフト量なら命令を量だけ繰り返し、変数のシフト量なら rt_shl16 などを呼ぶ。
 func (g *gen) shift(e *ast.BinaryExpr, sc scalar) {
-	wide := sc.size == 2
+	wide := sc.wide()
 	c := g.info.Consts[e.Y]
 	if c == nil {
-		g.unsupported(e.P, "シフト量が変数のシフト")
+		g.varShift(e, sc)
 		return
 	}
 	bits := int64(sc.size * 8)
@@ -189,6 +325,108 @@ func (g *gen) shift(e *ast.BinaryExpr, sc scalar) {
 		for i := int64(0); i < n; i++ {
 			g.emit("CMP", g.imm(sign, wide))
 			g.emit("ROR", asm.A)
+		}
+	}
+}
+
+// varShift は x << n と x >> n(n は変数)。A に値、X に量を入れてランタイムを呼ぶ。
+func (g *gen) varShift(e *ast.BinaryExpr, sc scalar) {
+	g.expr(e.Y)
+	g.extend16(g.info.Types[e.Y])
+	tmp := g.saveTemp(e.P)
+	g.expr(e.X)
+	switch {
+	case e.Op == token.SHL:
+		g.setM(true) // 上位バイトの内容は結果の下位バイトに影響しない
+	default:
+		g.extend16(g.info.Types[e.X])
+	}
+	op := g.takeTemp(tmp)
+	g.setM(true)
+	g.emit("LDX", op)
+	switch {
+	case e.Op == token.SHL:
+		g.used["shl16"] = true
+		g.rtCall(lblShl16)
+	case sc.signed:
+		g.used["sar16"] = true
+		g.rtCall(lblSar16)
+	default:
+		g.used["shr16"] = true
+		g.rtCall(lblShr16)
+	}
+}
+
+// log2 は n が 2 の累乗なら、その指数を返す。
+func log2(n int64) (int, bool) {
+	if n <= 0 || n&(n-1) != 0 {
+		return 0, false
+	}
+	k := 0
+	for n > 1 {
+		n >>= 1
+		k++
+	}
+	return k, true
+}
+
+// mulDiv は乗算・除算・剰余。定数が 2 の累乗ならシフトとマスクで済ませ、それ以外は
+// ランタイム(rt_mul16 / rt_udiv16 / rt_sdiv16)を呼ぶ。8 ビットの型も 16 ビットに拡張して計算し、
+// 下位バイトを結果にする。除算は 0 に向かって丸め、剰余の符号は被除数と同じ。
+// 0 で割ったときの結果は不定(符号なしなら商 0xFFFF、剰余は被除数)。
+func (g *gen) mulDiv(e *ast.BinaryExpr, sc scalar) {
+	wide := sc.wide()
+	tx := g.info.Types[e.X]
+	if c := g.info.Consts[e.Y]; c != nil {
+		if k, pow2 := log2(c.I); pow2 {
+			switch {
+			case e.Op == token.STAR:
+				g.expr(e.X)
+				g.setM(wide)
+				for i := 0; i < k; i++ {
+					g.emit("ASL", asm.A)
+				}
+				return
+			case e.Op == token.SLASH && !sc.signed:
+				g.expr(e.X)
+				g.setM(wide)
+				for i := 0; i < k; i++ {
+					g.emit("LSR", asm.A)
+				}
+				return
+			case e.Op == token.PERCENT && !sc.signed:
+				g.expr(e.X)
+				g.setM(wide)
+				g.emit("AND", g.imm(c.I-1, wide))
+				return
+			}
+		}
+		g.expr(e.X)
+		g.extend16(tx)
+		g.emit("LDX", asm.I16(int(c.I&0xFFFF)))
+	} else {
+		g.expr(e.Y)
+		g.extend16(g.info.Types[e.Y])
+		tmp := g.saveTemp(e.P)
+		g.expr(e.X)
+		g.extend16(tx)
+		op := g.takeTemp(tmp)
+		g.emit("LDX", op)
+	}
+	switch e.Op {
+	case token.STAR:
+		g.used["mul16"] = true
+		g.rtCall(lblMul16)
+	default:
+		if sc.signed {
+			g.used["sdiv16"] = true
+			g.rtCall(lblSDiv16)
+		} else {
+			g.used["udiv16"] = true
+			g.rtCall(lblUDiv16)
+		}
+		if e.Op == token.PERCENT {
+			g.op("TXA") // 剰余は X
 		}
 	}
 }
@@ -268,11 +506,11 @@ func (g *gen) condJump(e ast.Expr, target string, ifTrue bool) {
 func (g *gen) compare(x *ast.BinaryExpr, target string, ifTrue bool) {
 	t := g.info.Types[x.X]
 	sc, ok := scalarOf(t)
-	if !ok {
+	if !ok || sc.size == 3 {
 		g.unsupported(x.P, "型 %v の比較", t)
 		return
 	}
-	wide := sc.size == 2
+	wide := sc.wide()
 	mask := int64(0xFF)
 	sign := int64(0x80)
 	if wide {
@@ -285,14 +523,13 @@ func (g *gen) compare(x *ast.BinaryExpr, target string, ifTrue bool) {
 			g.setM(wide)
 			g.emit("CMP", opnd)
 		} else {
-			tmp := g.tempAlloc(x.P)
 			g.expr(x.Y)
 			g.setM(wide)
-			g.emit("STA", asm.AbsAt(tmp))
+			tmp := g.saveTemp(x.P)
 			g.expr(x.X)
+			opnd := g.takeTemp(tmp)
 			g.setM(wide)
-			g.emit("CMP", asm.AbsAt(tmp))
-			g.tempFree()
+			g.emit("CMP", opnd)
 		}
 	default:
 		if c := g.info.Consts[x.Y]; c != nil {
@@ -301,16 +538,16 @@ func (g *gen) compare(x *ast.BinaryExpr, target string, ifTrue bool) {
 			g.emit("EOR", g.imm(sign, wide))
 			g.emit("CMP", g.imm((constBits(c, t)^sign)&mask, wide))
 		} else {
-			tmp := g.tempAlloc(x.P)
 			g.expr(x.Y)
 			g.setM(wide)
 			g.emit("EOR", g.imm(sign, wide))
-			g.emit("STA", asm.AbsAt(tmp))
+			tmp := g.saveTemp(x.P)
 			g.expr(x.X)
 			g.setM(wide)
 			g.emit("EOR", g.imm(sign, wide))
-			g.emit("CMP", asm.AbsAt(tmp))
-			g.tempFree()
+			opnd := g.takeTemp(tmp)
+			g.setM(wide)
+			g.emit("CMP", opnd)
 		}
 	}
 
@@ -361,247 +598,71 @@ func (g *gen) greater(target string) {
 // ===== キャスト =====
 
 func (g *gen) cast(e *ast.CastExpr, to scalar) {
-	from := g.info.Types[e.X]
-	fs, ok := scalarOf(from)
+	toT, fromT := g.info.Types[e], g.info.Types[e.X]
+	fs, ok := scalarOf(fromT)
 	if !ok {
-		g.unsupported(e.P, "型 %v からのキャスト", from)
+		g.unsupported(e.P, "型 %v からのキャスト", fromT)
 		return
 	}
 	g.expr(e.X)
+	fix88 := func(t types.Type) bool { return t == types.TFx88 }
 	switch {
-	case fs.size == to.size:
-		// 同じ幅:ビット列はそのまま
-	case fs.size == 2 && to.size == 1:
-		g.setM(false) // 下位バイトを残す
-	case fs.size == 1 && to.size == 2:
+	case fix88(fromT) && fix88(toT):
+	case fix88(toT): // 整数 → fx8_8:整数部は上位バイト
+		if fs.size == 3 {
+			g.setM(true)
+		} else {
+			g.extend16(fromT)
+		}
+		g.op("XBA")
+		g.emit("AND", asm.I16(0xFF00))
+	case fix88(fromT): // fx8_8 → 整数:整数部(上位バイト、符号付き)を取り出す
+		if to.size == 3 {
+			g.unsupported(e.P, "fx8_8 から %v へのキャスト", toT)
+			return
+		}
 		g.setM(true)
-		g.emit("AND", asm.I16(0x00FF))
-		if fs.signed { // 符号拡張:((x & 0xFF) ^ 0x80) - 0x80
+		g.op("XBA")
+		if to.size == 2 {
+			g.emit("AND", asm.I16(0x00FF))
 			g.emit("EOR", asm.I16(0x0080))
 			g.op("SEC")
 			g.emit("SBC", asm.I16(0x0080))
 		}
+	case fs.size == to.size:
+		// 同じ幅:ビット列はそのまま
+	case to.size == 3: // 拡張して、バンクを作る
+		if fs.size == 1 {
+			g.extend16(fromT)
+		}
+		g.setM(true)
+		g.emit("STZ", asm.Dir(zpFarBank))
+		if fs.signed {
+			pos := g.label("sx")
+			g.emit("CMP", asm.I16(0x8000))
+			g.emit("BCC", asm.Branch(pos))
+			g.emit("LDX", asm.I16(0xFF))
+			g.emit("STX", asm.Dir(zpFarBank))
+			g.a.Label(pos)
+		}
+	case fs.size == 3 && to.size == 2:
+		g.setM(true) // バンクを捨てる
+	case fs.size >= 2 && to.size == 1:
+		g.setM(false) // 下位バイトを残す
+	case fs.size == 1 && to.size == 2:
+		g.extend16(fromT)
 	}
 }
 
-// ===== 関数呼び出し =====
-
-func containsCall(e ast.Expr) bool {
-	switch e := e.(type) {
-	case *ast.CallExpr:
-		return true
-	case *ast.UnaryExpr:
-		return containsCall(e.X)
-	case *ast.BinaryExpr:
-		return containsCall(e.X) || containsCall(e.Y)
-	case *ast.CastExpr:
-		return containsCall(e.X)
-	case *ast.IndexExpr:
-		return containsCall(e.X) || containsCall(e.Index)
-	case *ast.FieldExpr:
-		return containsCall(e.X)
-	}
-	return false
-}
-
-func (g *gen) call(e *ast.CallExpr) {
-	o := g.objOf(e.Fun)
-	if o == nil {
-		g.unsupported(e.P, "この関数の呼び出し")
+// loadFarRef は静的な far 参照のアドレスを A とバンク(zpFarBank)に読む。
+func (g *gen) loadFarRef(r farRef) {
+	if r.label != "" {
+		g.setFarBank(0) // ROM は当面バンク 0 だけ
+		g.setM(true)
+		g.emit("LDA", asm.Imm16Label(r.label, r.off))
 		return
 	}
-	if o.Kind == check.ObjBuiltin {
-		g.builtinCall(o, e)
-		return
-	}
-	f := o.Func
-	if f.Rec {
-		g.unsupported(e.P, "rec fn の呼び出し")
-		return
-	}
-	g.storeArgs(e, f.Params)
-	g.canon()
-	g.emit("JSL", asm.LongLabel(fnLabel(f), 0))
-	g.m16 = true // 戻ったときは常に正規状態。戻り値は A の下位(u8 なら下位バイト)
-}
-
-// storeArgs は引数を評価して、呼び出し先の引数スロットに書き込む。
-func (g *gen) storeArgs(e *ast.CallExpr, params []*check.Object) {
-	type slot struct {
-		tmp  int
-		wide bool
-	}
-	nested := false
-	for _, a := range e.Args {
-		if containsCall(a) {
-			nested = true
-		}
-	}
-	var held []slot
-	for i, a := range e.Args {
-		sc, ok := scalarOf(params[i].Type)
-		if !ok {
-			g.unsupported(a.Pos(), "型 %v の引数", params[i].Type)
-			return
-		}
-		wide := sc.size == 2
-		g.expr(a)
-		g.setM(wide)
-		if nested {
-			// 引数の評価の途中で同じ関数が呼ばれて引数スロットを書き換えないよう、いったん退避する。
-			tmp := g.tempAlloc(a.Pos())
-			g.emit("STA", asm.AbsAt(tmp))
-			held = append(held, slot{tmp, wide})
-		} else {
-			g.emit("STA", placeOperand(g.lay.Places[params[i]], 0))
-		}
-	}
-	if nested {
-		for i, h := range held {
-			g.setM(h.wide)
-			g.emit("LDA", asm.AbsAt(h.tmp))
-			g.emit("STA", placeOperand(g.lay.Places[params[i]], 0))
-		}
-		for range held {
-			g.tempFree()
-		}
-	}
-}
-
-// builtinCall は標準モジュールの関数と wait_vblank の呼び出しを生成する。
-func (g *gen) builtinCall(o *check.Object, e *ast.CallExpr) {
-	name := o.Name
-	if o.Module != "" {
-		name = o.Module + "." + o.Name
-	}
-	g.used[name] = true
-	switch name {
-	case "wait_vblank":
-		g.rtCall(lblWaitVBlank)
-	case "ppu.mode":
-		g.rtCall(lblPPUMode) // 引数は定数 0 だけ(型検査が保証する)
-	case "ppu.clear":
-		g.rtCall(lblPPUClear)
-	case "ppu.print":
-		g.storeBuiltinArgs(e, []argSpec{{argByte, zpArgX}, {argByte, zpArgY}, {argFar, zpArgPtr}})
-		g.rtCall(lblPPUPrint)
-	case "ppu.screen_on":
-		g.setM(false)
-		g.emit("LDA", asm.I8(0x0F))
-		g.emit("STA", asm.AbsAt(0x2100))
-		g.emit("STZ", asm.Dir(zpScreenState))
-	case "ppu.screen_off":
-		g.setM(false)
-		g.emit("LDA", asm.I8(0x8F))
-		g.emit("STA", asm.AbsAt(0x2100))
-		g.emit("LDA", asm.I8(0x80))
-		g.emit("STA", asm.Dir(zpScreenState))
-	case "joy.state":
-		g.expr(e.Args[0])
-		g.rtCall(lblJoyState)
-	case "joy.held":
-		g.joyHeld(e)
-	default:
-		g.unsupported(e.P, "%s(この標準モジュールの関数は次の段階で対応します)", name)
-	}
-}
-
-// rtCall はランタイムルーチンを JSL で呼ぶ。戻ったときは正規状態。
-func (g *gen) rtCall(label string) {
-	g.canon()
-	g.emit("JSL", asm.LongLabel(label, 0))
-	g.m16 = true
-}
-
-// joyHeld は joy.held(port, button) = (joy.state(port) & button) == button。
-func (g *gen) joyHeld(e *ast.CallExpr) {
-	g.used["joy.state"] = true // joy.state のランタイムを使う
-	tmp := g.tempAlloc(e.P)
-	g.expr(e.Args[1]) // ボタンのビット(u16)
+	g.setFarBank(int(r.addr >> 16))
 	g.setM(true)
-	g.emit("STA", asm.AbsAt(tmp))
-	g.expr(e.Args[0]) // ポート番号(u8)
-	g.rtCall(lblJoyState)
-	g.setM(true)
-	g.emit("AND", asm.AbsAt(tmp))
-	g.emit("CMP", asm.AbsAt(tmp))
-	pressed, end := g.label("held"), g.label("hend")
-	g.jcc("BEQ", pressed)
-	g.setM(false)
-	g.emit("LDA", asm.I8(0))
-	g.jmp(end)
-	g.place(pressed)
-	g.setM(false)
-	g.emit("LDA", asm.I8(1))
-	g.place(end)
-	g.tempFree()
-}
-
-// 標準モジュールの関数に渡す引数の種類。
-type argKind int
-
-const (
-	argByte argKind = iota // u8
-	argWord                // u16
-	argFar                 // far ポインタ(静的な参照)
-)
-
-type argSpec struct {
-	kind argKind
-	zp   int // 書き込み先の zp アドレス
-}
-
-// storeBuiltinArgs はランタイムルーチンに渡す引数を、zp の所定の場所に書き込む。
-func (g *gen) storeBuiltinArgs(e *ast.CallExpr, specs []argSpec) {
-	nested := false
-	for i, a := range e.Args {
-		if specs[i].kind != argFar && containsCall(a) {
-			nested = true
-		}
-	}
-	type held struct {
-		tmp  int
-		spec argSpec
-	}
-	var hs []held
-	store := func(spec argSpec, tmpAddr int, fromTemp bool) {
-		g.setM(spec.kind == argWord)
-		if fromTemp {
-			g.emit("LDA", asm.AbsAt(tmpAddr))
-		}
-		g.emit("STA", asm.Dir(spec.zp))
-	}
-	for i, a := range e.Args {
-		spec := specs[i]
-		if spec.kind == argFar {
-			continue // 後でまとめて(定数なので順序は関係ない)
-		}
-		g.expr(a)
-		g.setM(spec.kind == argWord)
-		if nested {
-			// 引数の評価の途中でほかの呼び出しが同じ zp を書き換えないよう、いったん退避する。
-			tmp := g.tempAlloc(a.Pos())
-			g.emit("STA", asm.AbsAt(tmp))
-			hs = append(hs, held{tmp, spec})
-		} else {
-			store(spec, 0, false)
-		}
-	}
-	for _, h := range hs {
-		store(h.spec, h.tmp, true)
-	}
-	for range hs {
-		g.tempFree()
-	}
-	for i, a := range e.Args {
-		if specs[i].kind != argFar {
-			continue
-		}
-		ref, ok := g.farRefOf(a)
-		if !ok {
-			g.unsupported(a.Pos(), "far ポインタの引数は、文字列リテラル・&変数・far *T(&変数) の形だけ対応しています")
-			return
-		}
-		g.storeFar(ref, specs[i].zp)
-	}
+	g.emit("LDA", asm.I16(int(r.addr&0xFFFF)))
 }

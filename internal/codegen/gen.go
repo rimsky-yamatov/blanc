@@ -30,6 +30,7 @@ type gen struct {
 	strings []string        // 文字列リテラルの内容(ラベル .str<番号>)
 	strIdx  map[string]int
 	temps   int // 使用中の一時スロット数
+	pushed  int // rec 関数の中で、フレームの下にスタックへ積んでいるバイト数(スタック相対の参照を補正する)
 }
 
 func newGen(info *check.Info, lay *Layout) *gen {
@@ -231,9 +232,8 @@ func (g *gen) startup() {
 			g.unsupported(v.Pos, "変数 %s の型 %s の初期値", v.Name, v.Type)
 			continue
 		}
-		g.setM(sc.size == 2)
-		g.emit("LDA", g.imm(constBits(v.Value, v.Type), sc.size == 2))
-		g.emit("STA", placeOperand(p, 0))
+		g.constToA(v.Value, v.Type, sc)
+		g.storeAcc(&access{kind: accStatic, place: p}, sc)
 	}
 
 	g.setM(false)
@@ -286,10 +286,19 @@ func (g *gen) saveRegs() {
 	g.op("PLB") // DBR = $00
 	g.emit("LDA", asm.I16(0))
 	g.op("TCD") // DP = $0000
+	// 作業領域(zp $14〜$1D)を退避する。割り込まれた側の途中の計算を壊さないため。
+	for a := zpSaveLo; a < zpSaveEnd; a += 2 {
+		g.emit("LDA", asm.Dir(a))
+		g.op("PHA")
+	}
 }
 
 func (g *gen) restoreRegs() {
 	g.canon()
+	for a := zpSaveEnd - 2; a >= zpSaveLo; a -= 2 {
+		g.op("PLA")
+		g.emit("STA", asm.Dir(a))
+	}
 	g.op("PLB")
 	g.op("PLD")
 	g.op("PLY")
@@ -339,17 +348,30 @@ func (g *gen) irqHandler() {
 // ===== 関数 =====
 
 func (g *gen) function(f *check.FuncInfo) {
-	if f.Rec {
-		g.unsupported(f.Pos, "rec fn(スタックにフレームを置く関数)")
-		return
-	}
 	g.a.Label(fnLabel(f))
 	g.m16 = true
 	g.beginBody(f)
+	if f.Rec {
+		// ローカル変数の領域をスタックに確保する(引数は呼び出し側が積んである)
+		if n := g.lay.Frames[f].Locals; n > 0 {
+			g.op("TSC")
+			g.op("SEC")
+			g.emit("SBC", asm.I16(n))
+			g.op("TCS")
+		}
+	}
 	g.stmts(f.Decl.Body.Stmts)
-	g.endBody()
 	g.canon()
+	g.releaseFrame()
+	g.endBody()
 	g.emit("RTL", asm.None)
+}
+
+// releaseFrame は rec 関数のローカル変数の領域を捨てる(A は保たれる)。return の直前に出す。
+func (g *gen) releaseFrame() {
+	if g.fn != nil && g.fn.Rec {
+		g.dropBytes(g.lay.Frames[g.fn].Locals)
+	}
 }
 
 // body は割り込みハンドラの本体を、その場に展開する。
@@ -365,6 +387,7 @@ func (g *gen) beginBody(f *check.FuncInfo) {
 	g.fn = f
 	g.loops = nil
 	g.temps = 0
+	g.pushed = 0
 }
 
 func (g *gen) endBody() { g.fn = nil }
@@ -415,10 +438,13 @@ func (g *gen) constData(t types.Type, v *check.Value, pos token.Pos) {
 		return
 	}
 	bits := constBits(v, t)
-	if sc.size == 1 {
+	switch sc.size {
+	case 1:
 		g.a.Byte(byte(bits))
-	} else {
+	case 2:
 		g.a.Word(uint16(bits))
+	default:
+		g.a.Long(uint32(bits) & 0xFFFFFF)
 	}
 }
 

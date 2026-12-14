@@ -388,10 +388,8 @@ fn main() {
 
 func TestUnsupportedFeaturesAreReported(t *testing.T) {
 	cases := []struct{ name, src string }{
-		{"rec", "rec fn f(u8 n) -> u8 { return n }\nfn main() { u8 a = f(1) }\n"},
-		{"mul", "zp u8 a\nwram u8 b = 3\nfn main() { a = b * 2 }\n"},
 		{"asm", "fn main() {\n asm { nop }\n}\n"},
-		{"index", "wram u8[4] t\nzp u8 a\nfn main() { a = t[1] }\n"},
+		{"farstore", "wram far u8[4] t\nstruct H { far *u8 p }\nwram H[2] hs\nfn main() { u8 i = 1\n hs[i].p = &t[0] }\n"},
 		{"dma", "use dma\nrom u8[] d = [1]\nfn main() { dma.oam(&d[0]) }\n"},
 	}
 	for _, c := range cases {

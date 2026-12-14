@@ -22,16 +22,26 @@ const (
 	stackTop       = 0x1FFF
 	wramFarBase    = 0x7E2000
 	wramFarEnd     = 0x800000 // 排他
+
+	// コンパイラの作業領域(zp $14〜$1B)。NMI / IRQ は入口で退避して出口で戻すので、
+	// どの関数からも(割り込みの前後でも)壊されずに使える。
+	zpPtr     = 0x14 // ポインタ参照の作業用(3 バイト:下位・上位・バンク)
+	zpFarBank = 0x17 // far ポインタ・u24 の値のバンクバイト(下位 16 ビットは A)。2 バイト確保(STX で書けるように)
+	zpTmp     = 0x19 // 2 バイトの作業用(rec 関数の一時値の受け渡しなど)
+	zpTmp2    = 0x1B // 2 バイトの作業用
+	zpSaveLo  = zpPtr
+	zpSaveEnd = 0x1E // 割り込みで退避する範囲の終わり(排他)。$14〜$1D の 5 ワード
 )
 
 // PlaceKind はメモリのアドレッシングの種類。
 type PlaceKind int
 
 const (
-	PlaceDP   PlaceKind = iota // ダイレクトページ($00:00nn)
-	PlaceAbs                   // 16 ビット絶対アドレス(DBR = $00)
-	PlaceLong                  // 24 ビットのロングアドレス
-	PlaceROM                   // ROM 内のラベル(アドレスは配置の後に決まる)
+	PlaceDP    PlaceKind = iota // ダイレクトページ($00:00nn)
+	PlaceAbs                    // 16 ビット絶対アドレス(DBR = $00)
+	PlaceLong                   // 24 ビットのロングアドレス
+	PlaceROM                    // ROM 内のラベル(アドレスは配置の後に決まる)
+	PlaceStack                  // rec 関数のスタックフレーム内(Addr はフレームの先頭からのずれ)
 )
 
 // Place は変数が置かれる場所。
@@ -45,11 +55,22 @@ type Place struct {
 type Layout struct {
 	Places map[*check.Object]*Place
 	Temps  map[*check.FuncInfo]int // 関数ごとの一時スロットの先頭アドレス(下位 WRAM)
+	Frames map[*check.FuncInfo]*Frame
 
 	ZPEnd   int // 使用済みの zp の終わり
 	WRAMEnd int // 使用済みの下位 WRAM の終わり
 	FarEnd  int // 使用済みの wram far の終わり
 }
+
+// Frame は rec 関数のスタックフレーム。低い番地から、ローカル変数(Locals バイト)、
+// 戻り番地(3 バイト)、引数(1 個 2 バイト、最後の引数が低い番地)の順に並ぶ。
+type Frame struct {
+	Locals int // ローカル変数の領域(偶数バイト)
+	Params int // 引数の個数
+}
+
+// frameSlot は rec 関数のスタック上の 1 変数の大きさ(偶数バイトに切り上げる)。
+func frameSlot(t types.Type) int { return (t.Size() + 1) &^ 1 }
 
 // Assign は変数と関数の静的領域にアドレスを割り当てる。
 // zp は $20 から、下位 WRAM は $0100 から順に詰め、wram far は $7E:2000 から詰める。
@@ -58,6 +79,7 @@ func Assign(info *check.Info) (*Layout, error) {
 	l := &Layout{
 		Places:  map[*check.Object]*Place{},
 		Temps:   map[*check.FuncInfo]int{},
+		Frames:  map[*check.FuncInfo]*Frame{},
 		ZPEnd:   zpUserBase,
 		WRAMEnd: wramBase,
 		FarEnd:  wramFarBase,
@@ -79,7 +101,21 @@ func Assign(info *check.Info) (*Layout, error) {
 	}
 	for _, f := range info.Funcs {
 		if f.Rec {
-			continue // rec 関数はスタックに置く(後の段階で対応)
+			// rec 関数の引数とローカル変数はスタックに置く(一時値もスタック)。
+			fr := &Frame{Params: len(f.Params)}
+			for _, v := range f.Locals {
+				l.Places[v] = &Place{Kind: PlaceStack, Addr: fr.Locals}
+				fr.Locals += frameSlot(v.Type)
+			}
+			n := len(f.Params)
+			for j, v := range f.Params {
+				l.Places[v] = &Place{Kind: PlaceStack, Addr: fr.Locals + 3 + 2*(n-1-j)}
+			}
+			if fr.Locals+3+2*n > 250 {
+				return nil, fmt.Errorf("%s の引数とローカル変数が大きすぎて、スタックフレームに収まりません(%d バイト)", f.DisplayName(), fr.Locals+3+2*n)
+			}
+			l.Frames[f] = fr
+			continue
 		}
 		for _, v := range append(append([]*check.Object{}, f.Params...), f.Locals...) {
 			l.Places[v] = &Place{Kind: PlaceAbs, Addr: l.WRAMEnd}
@@ -112,13 +148,17 @@ func Assign(info *check.Info) (*Layout, error) {
 // romSym は rom 変数のラベル名。
 func romSym(o *check.Object) string { return "rom_" + o.Module + "_" + o.Name }
 
-// scalar は、v0.1 のコード生成が A レジスタで扱える型の情報。
+// scalar は、コード生成が A レジスタで扱える型の情報。
+// size が 3 の値(u24・far ポインタ)は、下位 16 ビットが A、バンクバイトが zpFarBank に入る。
 type scalar struct {
 	size   int
 	signed bool
 }
 
-// scalarOf は型が A で扱える型かどうかを返す。fx8_8・u24・far ポインタは後の段階で対応する。
+// wide は A を 16 ビットで扱う型(2 バイト以上)かどうか。
+func (s scalar) wide() bool { return s.size >= 2 }
+
+// scalarOf は型が A で扱える型かどうかを返す。
 func scalarOf(t types.Type) (scalar, bool) {
 	switch t {
 	case types.TU8, types.TBool:
@@ -127,10 +167,15 @@ func scalarOf(t types.Type) (scalar, bool) {
 		return scalar{1, true}, true
 	case types.TU16:
 		return scalar{2, false}, true
-	case types.TI16:
+	case types.TI16, types.TFx88:
 		return scalar{2, true}, true
+	case types.TU24:
+		return scalar{3, false}, true
 	}
-	if p, ok := t.(*types.Pointer); ok && !p.Far {
+	if p, ok := t.(*types.Pointer); ok {
+		if p.Far {
+			return scalar{3, false}, true
+		}
 		return scalar{2, false}, true
 	}
 	return scalar{}, false

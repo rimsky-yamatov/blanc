@@ -24,6 +24,13 @@ const (
 	lblJoyState   = "rt_joy_state"
 	lblFont       = "rt_font"
 	lblSpace      = "rt_space"
+	lblMul16      = "rt_mul16"
+	lblUDiv16     = "rt_udiv16"
+	lblUDivCore   = "rt_udiv16_core"
+	lblSDiv16     = "rt_sdiv16"
+	lblShl16      = "rt_shl16"
+	lblShr16      = "rt_shr16"
+	lblSar16      = "rt_sar16"
 )
 
 func (g *gen) rtLabel(name string) { g.a.Label(name); g.m16 = true }
@@ -46,6 +53,24 @@ func (g *gen) runtime() {
 	}
 	if g.used["joy.state"] {
 		g.runtimeJoyState()
+	}
+	if g.used["mul16"] {
+		g.runtimeMul16()
+	}
+	if g.used["udiv16"] || g.used["sdiv16"] {
+		g.runtimeUDiv16()
+	}
+	if g.used["sdiv16"] {
+		g.runtimeSDiv16()
+	}
+	if g.used["shl16"] {
+		g.runtimeShift(lblShl16, "shl", "ASL")
+	}
+	if g.used["shr16"] {
+		g.runtimeShift(lblShr16, "shr", "LSR")
+	}
+	if g.used["sar16"] {
+		g.runtimeSar16()
 	}
 	// DMA の転送元に使う 0 のバイト
 	g.a.Label(".zero")
@@ -249,5 +274,155 @@ func (g *gen) runtimeJoyState() {
 	g.emit("BNE", asm.Branch(".js_wait"))
 	g.canon()
 	g.emit("LDA", asm.AbsXAt(0x4218))
+	g.emit("RTL", asm.None)
+}
+
+// ===== 算術のランタイム =====
+//
+// どのルーチンも JSL で呼ばれ、入口と出口で M・X は 16 ビット。レジスタとスタックだけを使い
+// (zp を使わない)、割り込みから呼ばれても、割り込まれた側の途中の計算を壊さない。
+
+// rt_mul16:A × X の下位 16 ビットを A に返す(符号付きでも同じ)。X・Y を壊す。
+// X(乗数)の 1 のビットだけ、A(被乗数)を左へ送りながら足していく。
+func (g *gen) runtimeMul16() {
+	g.rtLabel(lblMul16)
+	g.op("PHA")               // 被乗数 @ 3,S(下の PEA のあと)
+	g.emit("PEA", asm.I16(0)) // 積 @ 1,S
+	g.a.Label(".mul_l")
+	g.emit("CPX", asm.I16(0))
+	g.emit("BEQ", asm.Branch(".mul_d"))
+	g.op("TXA")
+	g.emit("LSR", asm.A)
+	g.op("TAX")
+	g.emit("BCC", asm.Branch(".mul_s"))
+	g.emit("LDA", asm.StackRel(3))
+	g.op("CLC")
+	g.emit("ADC", asm.StackRel(1))
+	g.emit("STA", asm.StackRel(1))
+	g.a.Label(".mul_s")
+	g.emit("LDA", asm.StackRel(3))
+	g.emit("ASL", asm.A)
+	g.emit("STA", asm.StackRel(3))
+	g.emit("BRA", asm.Branch(".mul_l"))
+	g.a.Label(".mul_d")
+	g.op("PLA")
+	g.op("PLX")
+	g.emit("RTL", asm.None)
+}
+
+// rt_udiv16:符号なしの A ÷ X。商を A、剰余を X に返す。Y を壊す。
+// 0 で割ると、商は 0xFFFF、剰余は被除数になる。
+// 本体(rt_udiv16_core)は JSR で呼べる形にして、符号付きの除算と共有する。
+func (g *gen) runtimeUDiv16() {
+	g.rtLabel(lblUDiv16)
+	g.emit("JSR", asm.AbsLabel(lblUDivCore, 0))
+	g.emit("RTL", asm.None)
+
+	g.rtLabel(lblUDivCore)
+	g.op("PHX")               // 除数 @ 3,S(ループの中で、被除数のあとに積む PHA のぶんずれる)
+	g.emit("LDY", asm.I16(0)) // Y = 剰余
+	g.emit("LDX", asm.I16(16))
+	g.a.Label(".ud_l")
+	g.emit("ASL", asm.A) // 被除数(商)を 1 ビット送り出して、C に最上位ビット
+	g.op("PHA")
+	g.op("TYA")
+	g.emit("ROL", asm.A) // 剰余 = 剰余 × 2 + C。繰り上がりが出たら 17 ビット目があるので必ず引く
+	g.emit("BCS", asm.Branch(".ud_sub"))
+	g.emit("CMP", asm.StackRel(3))
+	g.emit("BCC", asm.Branch(".ud_keep"))
+	g.a.Label(".ud_sub")
+	g.emit("SBC", asm.StackRel(3)) // ここでは C = 1
+	g.op("TAY")
+	g.op("PLA")
+	g.emit("INC", asm.A) // 商のビットを立てる
+	g.emit("BRA", asm.Branch(".ud_nx"))
+	g.a.Label(".ud_keep")
+	g.op("TAY")
+	g.op("PLA")
+	g.a.Label(".ud_nx")
+	g.op("DEX")
+	g.emit("BNE", asm.Branch(".ud_l"))
+	g.op("PLX") // 除数を捨てる
+	g.op("TYX") // X = 剰余
+	g.emit("RTS", asm.None)
+}
+
+// rt_sdiv16:符号付きの A ÷ X。商(0 に向かって丸める)を A、剰余(被除数と同じ符号)を X に返す。
+func (g *gen) runtimeSDiv16() {
+	g.rtLabel(lblSDiv16)
+	g.op("PHA") // 被除数 a
+	g.op("PHX") // 除数 b。ここまでで b @ 1,S、a @ 3,S
+	g.emit("CMP", asm.I16(0))
+	g.emit("BPL", asm.Branch(".sd_a"))
+	g.emit("EOR", asm.I16(0xFFFF))
+	g.emit("INC", asm.A)
+	g.a.Label(".sd_a")
+	g.op("PHA") // |a|
+	g.op("TXA")
+	g.emit("BPL", asm.Branch(".sd_b"))
+	g.emit("EOR", asm.I16(0xFFFF))
+	g.emit("INC", asm.A)
+	g.a.Label(".sd_b")
+	g.op("TAX") // X = |b|
+	g.op("PLA") // A = |a|
+	g.emit("JSR", asm.AbsLabel(lblUDivCore, 0))
+	g.op("PHX") // 剰余
+	g.op("PHA") // 商。ここまでで 商 @ 1、剰余 @ 3、b @ 5、a @ 7
+	g.emit("LDA", asm.StackRel(7))
+	g.emit("EOR", asm.StackRel(5))
+	g.emit("BPL", asm.Branch(".sd_q"))
+	g.emit("LDA", asm.StackRel(1))
+	g.emit("EOR", asm.I16(0xFFFF))
+	g.emit("INC", asm.A)
+	g.emit("STA", asm.StackRel(1))
+	g.a.Label(".sd_q")
+	g.emit("LDA", asm.StackRel(7))
+	g.emit("BPL", asm.Branch(".sd_r"))
+	g.emit("LDA", asm.StackRel(3))
+	g.emit("EOR", asm.I16(0xFFFF))
+	g.emit("INC", asm.A)
+	g.emit("STA", asm.StackRel(3))
+	g.a.Label(".sd_r")
+	g.op("PLA")
+	g.op("PLX")
+	g.op("TAY")
+	g.op("PLA") // b を捨てる
+	g.op("PLA") // a を捨てる
+	g.op("TYA")
+	g.emit("RTL", asm.None)
+}
+
+// rt_shl16 / rt_shr16:A を X ビット、左 / 右(論理)へシフトする。16 以上なら 0。
+func (g *gen) runtimeShift(label, prefix, mn string) {
+	g.rtLabel(label)
+	g.emit("CPX", asm.I16(0))
+	g.emit("BEQ", asm.Branch("."+prefix+"_d"))
+	g.emit("CPX", asm.I16(16))
+	g.emit("BCS", asm.Branch("."+prefix+"_z"))
+	g.a.Label("." + prefix + "_l")
+	g.emit(mn, asm.A)
+	g.op("DEX")
+	g.emit("BNE", asm.Branch("."+prefix+"_l"))
+	g.a.Label("." + prefix + "_d")
+	g.emit("RTL", asm.None)
+	g.a.Label("." + prefix + "_z")
+	g.emit("LDA", asm.I16(0))
+	g.emit("RTL", asm.None)
+}
+
+// rt_sar16:A を X ビット、算術右シフトする。16 以上は 15 と同じ(符号ビットで埋まる)。
+func (g *gen) runtimeSar16() {
+	g.rtLabel(lblSar16)
+	g.emit("CPX", asm.I16(0))
+	g.emit("BEQ", asm.Branch(".sar_d"))
+	g.emit("CPX", asm.I16(16))
+	g.emit("BCC", asm.Branch(".sar_l"))
+	g.emit("LDX", asm.I16(15))
+	g.a.Label(".sar_l")
+	g.emit("CMP", asm.I16(0x8000)) // 符号ビットを C に入れて、ROR で送り込む
+	g.emit("ROR", asm.A)
+	g.op("DEX")
+	g.emit("BNE", asm.Branch(".sar_l"))
+	g.a.Label(".sar_d")
 	g.emit("RTL", asm.None)
 }
