@@ -127,3 +127,94 @@ func TestExampleJoypad(t *testing.T) {
 		t.Errorf("A を押していないのに表示されています: %q", tilemapRow(r, 27))
 	}
 }
+
+func TestExampleCounter(t *testing.T) {
+	r := emutest.Run(t, buildExample(t, "counter"), startupFrames+130)
+	if row := tilemapRow(r, 2); !strings.HasPrefix(row[2:], "FRAMES") {
+		t.Errorf("2 行目 = %q", row)
+	}
+	// 秒数(12 列目から)は 2 になっている。フレーム数は 100 を超えている
+	secs := strings.TrimSpace(tilemapRow(r, 4)[12:18])
+	frames := strings.TrimSpace(tilemapRow(r, 2)[12:18])
+	if secs != "2" {
+		t.Errorf("秒 = %q", secs)
+	}
+	if n := atoi(frames); n < 100 || n > 135 {
+		t.Errorf("フレーム数 = %q", frames)
+	}
+}
+
+func atoi(s string) int {
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return -1
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
+}
+
+func TestExampleRecursion(t *testing.T) {
+	r := emutest.Run(t, buildExample(t, "recursion"), startupFrames+60)
+	for _, w := range []struct {
+		row  int
+		want string
+	}{{2, "610"}, {4, "46368"}, {6, "21"}, {8, "255"}} {
+		if got := strings.TrimSpace(tilemapRow(r, w.row)[20:26]); got != w.want {
+			t.Errorf("%d 行目の値 = %q, want %q", w.row, got, w.want)
+		}
+	}
+}
+
+func TestExamplePointers(t *testing.T) {
+	r := emutest.Run(t, buildExample(t, "pointers"), startupFrames+10)
+	if row := tilemapRow(r, 2); !strings.HasPrefix(row[2:], "POINTERS!") {
+		t.Errorf("2 行目 = %q", row)
+	}
+}
+
+func TestExampleModules(t *testing.T) {
+	const RIGHT = 0x0100
+	r := emutest.Run(t, buildExample(t, "modules"), startupFrames+30, emutest.JoyEvent{Frame: startupFrames + 2, Mask: RIGHT})
+	if row := tilemapRow(r, 27)[2:8]; strings.TrimSpace(row) == "0" || strings.TrimSpace(row) == "" {
+		t.Errorf("歩数 = %q", row)
+	}
+}
+
+func TestExampleSpritesAndFixed(t *testing.T) {
+	r := emutest.Run(t, buildExample(t, "sprites"), startupFrames+30)
+	// 16 個のスプライトが動いて、OAM に Y 座標が入っている
+	moved := 0
+	for i := 0; i < 16; i++ {
+		if r.OAM[i*4+1] != 0xF0 {
+			moved++
+		}
+	}
+	if moved != 16 {
+		t.Errorf("動いているスプライト = %d", moved)
+	}
+	a := emutest.Run(t, buildExample(t, "fixed_point"), startupFrames+20)
+	b := emutest.Run(t, buildExample(t, "fixed_point"), startupFrames+90)
+	rows := func(r *emutest.Result) string {
+		var s string
+		for y := 2; y < 27; y++ {
+			if strings.Contains(tilemapRow(r, y)[15:16], "O") {
+				s += string(rune('a' + y))
+			}
+		}
+		return s
+	}
+	if rows(a) == "" || rows(a) == rows(b) {
+		t.Errorf("ボールが動いていません: %q → %q", rows(a), rows(b))
+	}
+}
+
+func TestExampleTables(t *testing.T) {
+	rom := buildExample(t, "tables")
+	a := emutest.Run(t, rom, startupFrames+5)
+	b := emutest.Run(t, rom, startupFrames+25)
+	if a.LitAll() == 0 || string(a.Frame) == string(b.Frame) {
+		t.Error("文字が表示されていない、または揺れていません")
+	}
+}

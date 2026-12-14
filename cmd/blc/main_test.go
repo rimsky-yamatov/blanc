@@ -144,10 +144,10 @@ func TestFreshPackageBuilds(t *testing.T) {
 func TestBuildReportsUnsupportedFeatures(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "uns")
 	runCLI("new", dir)
-	src := "wram u8[4] a\nzp u8 b\nfn main() {\n  b = a[1]\n}\n"
+	src := "zp u8 b\nfn main() {\n  asm { nop }\n}\n"
 	os.WriteFile(filepath.Join(dir, "src", "main.blc"), []byte(src), 0o644)
 	code, _, stderr := runCLI("build", dir)
-	if code != 1 || !strings.Contains(stderr, "コード生成が未対応です") || !strings.Contains(stderr, "src/main.blc:4:") {
+	if code != 1 || !strings.Contains(stderr, "コード生成が未対応です") || !strings.Contains(stderr, "src/main.blc:3:") {
 		t.Errorf("code=%d stderr=%q", code, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "build", "uns.sfc")); err == nil {
