@@ -129,6 +129,15 @@ func (g *gen) builtinCall(o *check.Object, e *ast.CallExpr) {
 	case "ppu.print":
 		g.storeBuiltinArgs(e, []argSpec{{argByte, zpArgX}, {argByte, zpArgY}, {argFar, zpArgPtr}})
 		g.rtCall(lblPPUPrint)
+	case "dma.vram":
+		g.storeBuiltinArgs(e, []argSpec{{argWord, zpArgX}, {argFar, zpArgPtr}, {argWord, zpArgLen}})
+		g.rtCall(lblDMAVRAM)
+	case "dma.cgram":
+		g.storeBuiltinArgs(e, []argSpec{{argByte, zpArgX}, {argFar, zpArgPtr}, {argWord, zpArgLen}})
+		g.rtCall(lblDMACGRAM)
+	case "dma.oam":
+		g.storeBuiltinArgs(e, []argSpec{{argFar, zpArgPtr}})
+		g.rtCall(lblDMAOAM)
 	case "ppu.screen_on":
 		g.setM(false)
 		g.emit("LDA", asm.I8(0x0F))

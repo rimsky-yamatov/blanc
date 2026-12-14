@@ -11,6 +11,7 @@ const (
 	zpArgX   = 0x0A // ppu.print の x
 	zpArgY   = 0x0B // ppu.print の y
 	zpArgPtr = 0x0C // far ポインタ(下位・上位・バンクの 3 バイト)
+	zpArgLen = 0x0F // dma の転送バイト数(2 バイト。$10 まで)
 	zpWork   = 0x12 // ルーチン内の作業用(2 バイト)
 )
 
@@ -21,6 +22,9 @@ const (
 	lblPPUMode    = "rt_ppu_mode"
 	lblPPUPrint   = "rt_ppu_print"
 	lblPPUClear   = "rt_ppu_clear"
+	lblDMAVRAM    = "rt_dma_vram"
+	lblDMACGRAM   = "rt_dma_cgram"
+	lblDMAOAM     = "rt_dma_oam"
 	lblJoyState   = "rt_joy_state"
 	lblFont       = "rt_font"
 	lblSpace      = "rt_space"
@@ -42,8 +46,17 @@ func (g *gen) runtime() {
 	if g.used["ppu.mode"] {
 		g.runtimePPUMode()
 	}
-	if g.used["ppu.print"] || g.used["ppu.clear"] {
+	if g.used["ppu.print"] || g.used["ppu.clear"] || g.usesDMA() {
 		g.runtimeVRAMReady()
+	}
+	if g.used["dma.vram"] {
+		g.runtimeDMA(lblDMAVRAM, "vram")
+	}
+	if g.used["dma.cgram"] {
+		g.runtimeDMA(lblDMACGRAM, "cgram")
+	}
+	if g.used["dma.oam"] {
+		g.runtimeDMA(lblDMAOAM, "oam")
 	}
 	if g.used["ppu.print"] {
 		g.runtimePPUPrint()
@@ -424,5 +437,69 @@ func (g *gen) runtimeSar16() {
 	g.op("DEX")
 	g.emit("BNE", asm.Branch(".sar_l"))
 	g.a.Label(".sar_d")
+	g.emit("RTL", asm.None)
+}
+
+func (g *gen) usesDMA() bool {
+	return g.used["dma.vram"] || g.used["dma.cgram"] || g.used["dma.oam"]
+}
+
+// runtimeDMA は dma.vram / dma.cgram / dma.oam。DMA チャンネル 0 で、元データ(zpArgPtr、far)から
+// 転送先へ書く。引数は zp:
+//
+//	vram:  zpArgX/Y = ワードアドレス、zpArgLen = バイト数
+//	cgram: zpArgX = 色番号、zpArgLen = バイト数
+//	oam:   (なし。544 バイト)
+//
+// 画面表示中で VBlank でもないときは、VBlank を待ってから転送する。長さ 0 なら何もしない。
+func (g *gen) runtimeDMA(label, kind string) {
+	g.rtLabel(label)
+	g.emit("JSR", asm.AbsLabel(lblVRAMReady, 0))
+	g.m16 = true
+	done := ".dma_" + kind + "_end"
+	if kind != "oam" {
+		g.emit("LDA", asm.Dir(zpArgLen))
+		g.emit("BEQ", asm.Branch(done))
+	}
+	g.setM(false)
+	var dmap, bbad int
+	switch kind {
+	case "vram":
+		g.emit("LDA", asm.I8(0x80))
+		g.emit("STA", asm.AbsAt(0x2115)) // $2119 への書き込みでアドレスを進める
+		g.setM(true)
+		g.emit("LDA", asm.Dir(zpArgX))
+		g.emit("STA", asm.AbsAt(0x2116))
+		dmap, bbad = 0x01, 0x18 // 2 レジスタ($2118 / $2119)に交互に書く
+	case "cgram":
+		g.emit("LDA", asm.Dir(zpArgX))
+		g.emit("STA", asm.AbsAt(0x2121))
+		dmap, bbad = 0x00, 0x22
+	case "oam":
+		g.emit("STZ", asm.AbsAt(0x2102))
+		g.emit("STZ", asm.AbsAt(0x2103))
+		dmap, bbad = 0x00, 0x04
+	}
+	g.setM(false)
+	g.emit("LDA", asm.I8(dmap))
+	g.emit("STA", asm.AbsAt(0x4300))
+	g.emit("LDA", asm.I8(bbad))
+	g.emit("STA", asm.AbsAt(0x4301))
+	g.emit("LDA", asm.Dir(zpArgPtr+2))
+	g.emit("STA", asm.AbsAt(0x4304))
+	g.setM(true)
+	g.emit("LDA", asm.Dir(zpArgPtr))
+	g.emit("STA", asm.AbsAt(0x4302))
+	if kind == "oam" {
+		g.emit("LDA", asm.I16(544))
+	} else {
+		g.emit("LDA", asm.Dir(zpArgLen))
+	}
+	g.emit("STA", asm.AbsAt(0x4305))
+	g.setM(false)
+	g.emit("LDA", asm.I8(0x01))
+	g.emit("STA", asm.AbsAt(0x420B))
+	g.canon()
+	g.a.Label(done)
 	g.emit("RTL", asm.None)
 }
