@@ -36,19 +36,21 @@ fn main() {
 | パッケージ(`blanc.toml`)・モジュール解決 | ✅ |
 | `blc new` / `blc init` | ✅ |
 | 型検査(型の規則・定数畳み込み・再帰と割り込み競合の検出・メモリ上限) | ✅ |
-| 65816 コード生成・ROM 出力(`blc build`) | 🚧 一部対応(下記) |
+| 65816 コード生成・ROM 出力(`blc build`) | 🚧 ほぼ対応(下記) |
 | ブラウザ実行(`blc run`、LakeSnes の WASM 版を同梱予定) | ⏳ |
 | 標準モジュール | 🚧 `ppu` と `joy` は対応、`dma` は未対応 |
 
 `blc build` は型検査のあと ROM(`build/<名前>.sfc`)を出力します。コード生成は段階的に対応中で、
-**対応済み**:スカラー変数(`u8` `i8` `u16` `i16` `bool`)、`zp` / `wram` / `wram far` / `reg`、
-定数の初期値、`+ - & | ^`、定数のシフト、比較と論理演算、`if` / `while` / `loop` / `for` / `break` / `continue`、
-関数の呼び出しと戻り値、`on vblank`、`wait_vblank`、キャスト、
-標準モジュール `ppu`(`mode` `print` `clear` `screen_on` `screen_off`)と `joy`(`held` `state`)。生成した ROM はエミュレータ上で動作を検証しています。
+**対応済み**:スカラー変数(`u8` `i8` `u16` `i16` `bool` `fx8_8` `u24`)、`zp` / `wram` / `wram far` / `rom` / `reg`、
+**配列・構造体**(入れ子・構造体の配列・実行時の添字)、**ポインタ**(`*T` / `far *T`、`&` `*` `p[i]` `p.f`)、
+定数の初期値、`+ - & | ^`、**乗算・除算・剰余**、定数と**変数のシフト**、比較と論理演算、
+`if` / `while` / `loop` / `for` / `break` / `continue`、関数の呼び出しと戻り値、**`rec fn`(再帰)**、
+`on vblank`、`wait_vblank`、キャスト、標準モジュール `ppu`(`mode` `print` `clear` `screen_on` `screen_off`)と
+`joy`(`held` `state`)。生成した ROM はエミュレータ上で動作を検証しています。
 
 **未対応**(使うと「コード生成が未対応です」と表示して止まります。誤った ROM は出力しません):
-配列・構造体・ポインタ、乗除算、変数でのシフト、`rec fn`、`asm`、`embed`、`fx8_8` / `u24` / far ポインタ、
-標準モジュール `dma`、複数バンクへの配置。
+`asm`、`embed`、u24 / far ポインタの演算(読み書き・受け渡し・キャストは可)、
+配列の要素やポインタの先への far ポインタ・u24 の書き込み、標準モジュール `dma`、複数バンクへの配置。
 
 ## インストール
 
@@ -80,7 +82,7 @@ mygame/
 
 ## サンプル
 
-[examples/](examples) に、言語の機能を順に追える 12 個のサンプルがあります。
+[examples/](examples) に、言語の機能を順に追える 12 個のサンプル(`embed` を使う banks と `asm` を使う inline_asm 以外は ROM まで作れます)があります。
 
 ## リポジトリ構成
 
