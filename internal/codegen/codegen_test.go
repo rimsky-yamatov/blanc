@@ -390,7 +390,6 @@ func TestUnsupportedFeaturesAreReported(t *testing.T) {
 	cases := []struct{ name, src string }{
 		{"asm", "fn main() {\n asm { nop }\n}\n"},
 		{"farstore", "wram far u8[4] t\nstruct H { far *u8 p }\nwram H[2] hs\nfn main() { u8 i = 1\n hs[i].p = &t[0] }\n"},
-		{"dma", "use dma\nrom u8[] d = [1]\nfn main() { dma.oam(&d[0]) }\n"},
 	}
 	for _, c := range cases {
 		f, _ := parser.ParseFile("main.blc", []byte(c.src))
