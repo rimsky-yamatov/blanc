@@ -66,8 +66,9 @@ type Layout struct {
 // Frame は rec 関数のスタックフレーム。低い番地から、ローカル変数(Locals バイト)、
 // 戻り番地(3 バイト)、引数(1 個 2 バイト、最後の引数が低い番地)の順に並ぶ。
 type Frame struct {
-	Locals int // ローカル変数の領域(偶数バイト)
-	Params int // 引数の個数
+	Locals     int // ローカル変数の領域(偶数バイト)
+	Params     int // 引数の個数
+	ParamBytes int // 引数の領域の合計バイト数(1 個が 2 バイト、far ポインタ・u24 は 4 バイト)
 }
 
 // frameSlot は rec 関数のスタック上の 1 変数の大きさ(偶数バイトに切り上げる)。
@@ -112,12 +113,16 @@ func Assign(info *check.Info) (*Layout, error) {
 				l.Places[v] = &Place{Kind: PlaceStack, Addr: fr.Locals}
 				fr.Locals += frameSlot(v.Type)
 			}
-			n := len(f.Params)
-			for j, v := range f.Params {
-				l.Places[v] = &Place{Kind: PlaceStack, Addr: fr.Locals + 3 + 2*(n-1-j)}
+			// 引数は呼び出し側が順に積むので、最後の引数が戻り番地の直上(低い番地)にある
+			off := fr.Locals + 3
+			for j := len(f.Params) - 1; j >= 0; j-- {
+				v := f.Params[j]
+				l.Places[v] = &Place{Kind: PlaceStack, Addr: off}
+				off += frameSlot(v.Type)
 			}
-			if fr.Locals+3+2*n > 250 {
-				return nil, fmt.Errorf("%s の引数とローカル変数が大きすぎて、スタックフレームに収まりません(%d バイト)", f.DisplayName(), fr.Locals+3+2*n)
+			fr.ParamBytes = off - fr.Locals - 3
+			if off > 250 {
+				return nil, fmt.Errorf("%s の引数とローカル変数が大きすぎて、スタックフレームに収まりません(%d バイト)", f.DisplayName(), off)
 			}
 			l.Frames[f] = fr
 			continue

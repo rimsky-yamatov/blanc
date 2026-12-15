@@ -3,7 +3,9 @@ package codegen
 import (
 	"github.com/rimsky-yamatov/blanc/internal/asm"
 	"github.com/rimsky-yamatov/blanc/internal/ast"
+	"github.com/rimsky-yamatov/blanc/internal/check"
 	"github.com/rimsky-yamatov/blanc/internal/token"
+	"github.com/rimsky-yamatov/blanc/internal/types"
 )
 
 func (g *gen) stmts(list []ast.Stmt) {
@@ -99,7 +101,20 @@ func (g *gen) storeTo(dst ast.Expr, value ast.Expr) {
 		return
 	}
 	if sc.size == 3 {
-		g.unsupported(dst.Pos(), "配列の要素・ポインタの先への 3 バイトの値(far ポインタ・u24)の書き込み。いったん変数に入れて、変数から代入してください")
+		// 3 バイトの値(下位 16 ビットが A、バンクが zpFarBank)は、場所の準備で zpFarBank や A が
+		// 壊れるので、2 つの一時領域に退避してから書く。
+		g.expr(value)
+		g.setM(true)
+		lo := g.saveTemp(dst.Pos())
+		g.setM(false)
+		g.emit("LDA", asm.Dir(zpFarBank))
+		hi := g.saveTemp(dst.Pos())
+		acc := g.prepare(l)
+		g.popTempA(hi)
+		g.setM(false)
+		g.emit("STA", asm.Dir(zpFarBank))
+		g.popTempA(lo)
+		g.storeAcc(acc, sc)
 		return
 	}
 	wide := sc.wide()
@@ -133,9 +148,10 @@ func (g *gen) assign(s *ast.AssignStmt) {
 		g.storeTo(s.LHS, s.RHS)
 		return
 	}
-	// x op= y は x = x op y と同じ。左辺を 2 回評価するので、関数呼び出しを含む左辺は受け付けない。
+	// x op= y は x = x op y と同じ。左辺の場所を 2 回計算するので、関数呼び出しを含む左辺は
+	// 先にアドレスを 1 回だけ求めて、そのポインタ経由で書く。
 	if containsCall(s.LHS) {
-		g.unsupported(s.P, "関数呼び出しを含む左辺の複合代入(%s)。添字を先に変数へ入れてください", s.Op)
+		g.compoundOnce(s, compoundOps[s.Op])
 		return
 	}
 	bin := &ast.BinaryExpr{P: s.P, Op: compoundOps[s.Op], X: s.LHS, Y: s.RHS}
@@ -172,4 +188,77 @@ func (g *gen) returnStmt(s *ast.ReturnStmt) {
 	g.canon()
 	g.releaseFrame()
 	g.emit("RTL", asm.None)
+}
+
+// compoundOnce は、関数呼び出しを含む左辺の複合代入 `LHS op= RHS`。左辺の場所を 1 回だけ求めて
+// (そのアドレスを一時領域に置き)、`*p = *p op RHS` として書く。
+func (g *gen) compoundOnce(s *ast.AssignStmt, op token.Kind) {
+	l, ok := g.resolve(s.LHS)
+	if !ok {
+		g.unsupported(s.P, "この代入先")
+		return
+	}
+	far := l.kind == lPtr && l.far || l.kind == lStatic && l.place.Kind == PlaceLong
+	ptrT := &types.Pointer{Elem: l.typ, Far: far}
+	addr := &ast.UnaryExpr{P: s.P, Op: token.AMP, X: s.LHS}
+	g.info.Types[addr] = ptrT
+	g.expr(addr) // A(far ならバンクは zpFarBank)にアドレス
+
+	// アドレスを保持する名前のない変数を作る(rec 関数ではスタック、それ以外は一時スロット)
+	obj := &check.Object{Kind: check.ObjLocal, Name: "$addr", Type: ptrT, Bank: -1}
+	var place *Place
+	size := 2
+	if far {
+		size = 4
+	}
+	if g.inRec() {
+		g.canon()
+		if far {
+			g.op("TAX")
+			g.emit("LDA", asm.Dir(zpFarBank))
+			g.op("PHA")
+			g.op("TXA")
+		}
+		g.op("PHA")
+		g.pushed += size
+		place = &Place{Kind: PlaceStack, Addr: -g.pushed}
+	} else {
+		slots := size / 2
+		base := 0
+		for i := 0; i < slots; i++ {
+			a := g.tempAlloc(s.P)
+			if i == 0 {
+				base = a
+			}
+		}
+		place = &Place{Kind: PlaceAbs, Addr: base}
+		g.setM(true)
+		g.emit("STA", asm.AbsAt(base))
+		if far {
+			g.setM(false)
+			g.emit("LDA", asm.Dir(zpFarBank))
+			g.emit("STA", asm.AbsAt(base+2))
+		}
+	}
+	g.lay.Places[obj] = place
+	id := &ast.Ident{P: s.P, Name: "$addr"}
+	g.info.Uses[id] = obj
+	g.info.Types[id] = ptrT
+	star := func() ast.Expr {
+		e := &ast.UnaryExpr{P: s.P, Op: token.STAR, X: id}
+		g.info.Types[e] = l.typ
+		return e
+	}
+	bin := &ast.BinaryExpr{P: s.P, Op: op, X: star(), Y: s.RHS}
+	g.info.Types[bin] = l.typ
+	g.storeTo(star(), bin)
+
+	if g.inRec() {
+		g.dropBytes(size)
+		g.pushed -= size
+	} else {
+		for i := 0; i < size/2; i++ {
+			g.tempFree()
+		}
+	}
 }

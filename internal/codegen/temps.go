@@ -46,6 +46,20 @@ func (g *gen) takeTemp(t temp) asm.Operand {
 	return asm.AbsAt(t.addr)
 }
 
+// takeTempAt は takeTemp と同じだが、rec 関数では取り出した値を指定した zp に置く
+// (2 つの一時値を同時に演算のオペランドにするとき、別々の zp を使う)。
+func (g *gen) takeTempAt(t temp, zp int) asm.Operand {
+	if g.inRec() {
+		g.checkTop(t)
+		g.op("PLX")
+		g.pushed -= 2
+		g.emit("STX", asm.Dir(zp))
+		return asm.Dir(zp)
+	}
+	g.tempFree()
+	return asm.AbsAt(t.addr)
+}
+
 // popTempA は退避した値を A に取り出して解放する(X・Y は壊さない)。
 // A の幅は 16 ビット(8 ビットの値は下位バイトが有効)。
 func (g *gen) popTempA(t temp) {

@@ -141,16 +141,16 @@ func TestFreshPackageBuilds(t *testing.T) {
 	}
 }
 
-func TestBuildReportsUnsupportedFeatures(t *testing.T) {
+func TestBuildReportsCodegenErrors(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "uns")
 	runCLI("new", dir)
-	src := "zp u8 b\nfn main() {\n  asm { nop }\n}\n"
+	src := "zp u8 b\nfn main() {\n  asm { foo }\n}\n"
 	os.WriteFile(filepath.Join(dir, "src", "main.blc"), []byte(src), 0o644)
 	code, _, stderr := runCLI("build", dir)
-	if code != 1 || !strings.Contains(stderr, "コード生成が未対応です") || !strings.Contains(stderr, "src/main.blc:3:") {
+	if code != 1 || !strings.Contains(stderr, "不明な命令") || !strings.Contains(stderr, "src/main.blc:3:") {
 		t.Errorf("code=%d stderr=%q", code, stderr)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "build", "uns.sfc")); err == nil {
-		t.Error("未対応なのに ROM が出力されています")
+		t.Error("エラーなのに ROM が出力されています")
 	}
 }

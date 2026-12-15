@@ -50,21 +50,31 @@ func (g *gen) call(e *ast.CallExpr) {
 // callRec は rec 関数の呼び出し。引数を順にスタックへ積み(1 個 2 バイト)、JSL のあと、
 // 呼び出し側が引数を捨てる。戻り値は A に残る。
 func (g *gen) callRec(e *ast.CallExpr, f *check.FuncInfo) {
+	n := 0
 	for i, a := range e.Args {
 		sc, ok := scalarOf(f.Params[i].Type)
-		if !ok || sc.size == 3 {
+		if !ok {
 			g.unsupported(a.Pos(), "rec 関数の型 %v の引数", f.Params[i].Type)
 			return
 		}
 		g.expr(a)
 		g.canon() // 8 ビットの値も 2 バイトのスロットに積む(上位バイトは使われない)
+		if sc.size == 3 {
+			// far ポインタ・u24 は 4 バイトのスロット:下位 16 ビットが低い番地、バンクがその上
+			g.op("TAX")
+			g.emit("LDA", asm.Dir(zpFarBank))
+			g.op("PHA")
+			g.op("TXA")
+			g.pushed += 2
+			n += 2
+		}
 		g.op("PHA")
 		g.pushed += 2
+		n += 2
 	}
 	g.canon()
 	g.emit("JSL", asm.LongLabel(fnLabel(f), 0))
 	g.m16 = true
-	n := 2 * len(e.Args)
 	g.dropBytes(n)
 	g.pushed -= n
 }
@@ -78,9 +88,9 @@ func (g *gen) storeArgs(e *ast.CallExpr, params []*check.Object) {
 		}
 	}
 	type slot struct {
-		t    temp
-		p    *check.Object
-		wide bool
+		t, hi temp // hi は 3 バイトの値のバンク
+		p     *check.Object
+		sc    scalar
 	}
 	var held []slot
 	for i, a := range e.Args {
@@ -93,12 +103,15 @@ func (g *gen) storeArgs(e *ast.CallExpr, params []*check.Object) {
 		g.expr(a)
 		g.setM(wide)
 		if nested {
-			if sc.size == 3 {
-				g.unsupported(a.Pos(), "関数呼び出しを含む引数と並べた 3 バイトの引数(far ポインタ・u24)。先に変数へ代入してください")
-				return
-			}
 			// 引数の評価の途中で同じ関数が呼ばれて引数スロットを書き換えないよう、いったん退避する。
-			held = append(held, slot{g.saveTemp(a.Pos()), params[i], wide})
+			h := slot{p: params[i], sc: sc}
+			h.t = g.saveTemp(a.Pos())
+			if sc.size == 3 {
+				g.setM(false)
+				g.emit("LDA", asm.Dir(zpFarBank))
+				h.hi = g.saveTemp(a.Pos())
+			}
+			held = append(held, h)
 		} else {
 			g.storeAcc(&access{kind: accStatic, place: g.lay.Places[params[i]]}, sc)
 		}
@@ -106,9 +119,15 @@ func (g *gen) storeArgs(e *ast.CallExpr, params []*check.Object) {
 	// 退避した値は、積んだ順の逆に取り出す(スロットへの書き込み順は関係ない)。
 	for i := len(held) - 1; i >= 0; i-- {
 		h := held[i]
+		dst := g.lay.Places[h.p]
+		if h.sc.size == 3 {
+			g.popTempA(h.hi)
+			g.setM(false)
+			g.emit("STA", placeOperand(dst, 2))
+		}
 		g.popTempA(h.t)
-		g.setM(h.wide)
-		g.emit("STA", placeOperand(g.lay.Places[h.p], 0))
+		g.setM(h.sc.wide())
+		g.emit("STA", placeOperand(dst, 0))
 	}
 }
 

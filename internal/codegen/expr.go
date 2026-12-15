@@ -125,7 +125,7 @@ func (g *gen) unary(e *ast.UnaryExpr, sc scalar) {
 		return
 	}
 	if sc.size == 3 {
-		g.unsupported(e.P, "u24・far ポインタの演算 %s", e.Op)
+		g.unary24(e)
 		return
 	}
 	wide := sc.wide()
@@ -261,7 +261,7 @@ func (g *gen) binary(e *ast.BinaryExpr, sc scalar) {
 		return
 	}
 	if sc.size == 3 {
-		g.unsupported(e.P, "u24・far ポインタの演算 %s", e.Op)
+		g.binary24(e)
 		return
 	}
 	switch e.Op {
@@ -516,7 +516,7 @@ func (g *gen) condJump(e ast.Expr, target string, ifTrue bool) {
 func (g *gen) compare(x *ast.BinaryExpr, target string, ifTrue bool) {
 	t := g.info.Types[x.X]
 	sc, ok := scalarOf(t)
-	if !ok || sc.size == 3 {
+	if !ok {
 		g.unsupported(x.P, "型 %v の比較", t)
 		return
 	}
@@ -527,6 +527,8 @@ func (g *gen) compare(x *ast.BinaryExpr, target string, ifTrue bool) {
 		mask, sign = 0xFFFF, 0x8000
 	}
 	switch {
+	case sc.size == 3:
+		g.compare24(x)
 	case !sc.signed:
 		if opnd, ok := g.direct(x.Y, wide); ok {
 			g.expr(x.X)

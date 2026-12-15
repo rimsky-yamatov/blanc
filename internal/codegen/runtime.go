@@ -35,6 +35,10 @@ const (
 	lblShl16      = "rt_shl16"
 	lblShr16      = "rt_shr16"
 	lblSar16      = "rt_sar16"
+	lblShl24      = "rt_shl24"
+	lblShr24      = "rt_shr24"
+	lblMul24      = "rt_mul24"
+	lblUDiv24     = "rt_udiv24"
 )
 
 func (g *gen) rtLabel(name string) { g.a.Label(name); g.m16 = true }
@@ -84,6 +88,15 @@ func (g *gen) runtime() {
 	}
 	if g.used["sar16"] {
 		g.runtimeSar16()
+	}
+	if g.used["shl24"] || g.used["shr24"] {
+		g.runtimeShift24()
+	}
+	if g.used["mul24"] {
+		g.runtimeMul24()
+	}
+	if g.used["udiv24"] {
+		g.runtimeUDiv24()
 	}
 	// DMA の転送元に使う 0 のバイト
 	g.a.Label(".zero")
@@ -501,5 +514,165 @@ func (g *gen) runtimeDMA(label, kind string) {
 	g.emit("STA", asm.AbsAt(0x420B))
 	g.canon()
 	g.a.Label(done)
+	g.emit("RTL", asm.None)
+}
+
+// ===== 3 バイトの値のランタイム =====
+//
+// 値は A(下位 16 ビット)+ zpFarBank(バンク)。割り込みはこの領域を退避するので、zpFarBank を使ってよい。
+
+// rt_shl24 / rt_shr24:X ビットのシフト(24 以上なら 0)。
+func (g *gen) runtimeShift24() {
+	for _, r := range []struct {
+		label, p string
+		left     bool
+	}{{lblShl24, "shl24", true}, {lblShr24, "shr24", false}} {
+		if !g.used[r.p] {
+			continue
+		}
+		g.rtLabel(r.label)
+		g.emit("CPX", asm.I16(0))
+		g.emit("BEQ", asm.Branch("."+r.p+"_d"))
+		g.emit("CPX", asm.I16(24))
+		g.emit("BCS", asm.Branch("."+r.p+"_z"))
+		g.a.Label("." + r.p + "_l")
+		if r.left {
+			g.emit("ASL", asm.A)
+			g.emit("ROL", asm.Dir(zpFarBank))
+		} else {
+			g.setM(false)
+			g.emit("LSR", asm.Dir(zpFarBank))
+			g.setM(true)
+			g.emit("ROR", asm.A)
+		}
+		g.op("DEX")
+		g.emit("BNE", asm.Branch("."+r.p+"_l"))
+		g.a.Label("." + r.p + "_d")
+		g.emit("RTL", asm.None)
+		g.a.Label("." + r.p + "_z")
+		g.emit("LDA", asm.I16(0))
+		g.emit("STZ", asm.Dir(zpFarBank))
+		g.emit("RTL", asm.None)
+	}
+}
+
+// rt_mul24:(A + zpFarBank)× (X + Y)の下位 24 ビットを A + zpFarBank に返す。X・Y を壊す。
+// スタックに 16 ビットの語を 6 つ置く(積 1・3、被乗数 5・7、乗数 9・11。いずれもバンクの語は下位 8 ビットだけ有効)。
+func (g *gen) runtimeMul24() {
+	g.rtLabel(lblMul24)
+	g.op("PHY") // 乗数のバンク @ 11
+	g.op("PHX") // 乗数の下位 @ 9
+	g.emit("LDX", asm.Dir(zpFarBank))
+	g.op("PHX")               // 被乗数のバンク @ 7
+	g.op("PHA")               // 被乗数の下位 @ 5
+	g.emit("PEA", asm.I16(0)) // 積のバンク @ 3
+	g.emit("PEA", asm.I16(0)) // 積の下位 @ 1
+	g.emit("LDX", asm.I16(24))
+	g.a.Label(".m24_l")
+	g.emit("LDA", asm.StackRel(11)) // 乗数を右へ 1 ビット。C = 最下位ビット
+	g.emit("AND", asm.I16(0x00FF))
+	g.emit("LSR", asm.A)
+	g.emit("STA", asm.StackRel(11))
+	g.emit("LDA", asm.StackRel(9))
+	g.emit("ROR", asm.A)
+	g.emit("STA", asm.StackRel(9))
+	g.emit("BCC", asm.Branch(".m24_s"))
+	g.emit("LDA", asm.StackRel(5)) // 積 += 被乗数
+	g.op("CLC")
+	g.emit("ADC", asm.StackRel(1))
+	g.emit("STA", asm.StackRel(1))
+	g.emit("LDA", asm.StackRel(7))
+	g.emit("AND", asm.I16(0x00FF))
+	g.emit("ADC", asm.StackRel(3))
+	g.emit("STA", asm.StackRel(3))
+	g.a.Label(".m24_s")
+	g.emit("LDA", asm.StackRel(5)) // 被乗数 <<= 1
+	g.emit("ASL", asm.A)
+	g.emit("STA", asm.StackRel(5))
+	g.emit("LDA", asm.StackRel(7))
+	g.emit("ROL", asm.A)
+	g.emit("STA", asm.StackRel(7))
+	g.op("DEX")
+	g.emit("BNE", asm.Branch(".m24_l"))
+	g.emit("LDA", asm.StackRel(3))
+	g.emit("AND", asm.I16(0x00FF))
+	g.emit("STA", asm.Dir(zpFarBank))
+	g.op("PLA") // 積の下位
+	g.op("PLX") // 積のバンクの語(捨てる)
+	g.op("TAY")
+	g.op("PLA")
+	g.op("PLA")
+	g.op("PLA")
+	g.op("PLA")
+	g.op("TYA")
+	g.emit("RTL", asm.None)
+}
+
+// rt_udiv24:(A + zpFarBank)÷(X + Y)(符号なし)。商を A + zpFarBank、剰余を X(下位)+ Y(バンク)に返す。
+// 0 で割ると、商は $FFFFFF、剰余は被除数。
+func (g *gen) runtimeUDiv24() {
+	g.rtLabel(lblUDiv24)
+	g.op("PHY") // 除数のバンク @ 11
+	g.op("PHX") // 除数の下位 @ 9
+	g.emit("LDX", asm.Dir(zpFarBank))
+	g.op("PHX")               // 被除数(商)のバンク @ 7
+	g.op("PHA")               // 被除数(商)の下位 @ 5
+	g.emit("PEA", asm.I16(0)) // 剰余のバンク @ 3
+	g.emit("PEA", asm.I16(0)) // 剰余の下位 @ 1
+	g.emit("LDX", asm.I16(24))
+	g.a.Label(".d24_l")
+	g.emit("LDA", asm.StackRel(5)) // 被除数を左へ 1 ビット。C = 押し出された最上位ビット
+	g.emit("ASL", asm.A)
+	g.emit("STA", asm.StackRel(5))
+	g.setM(false)
+	g.emit("LDA", asm.StackRel(7))
+	g.emit("ROL", asm.A)
+	g.emit("STA", asm.StackRel(7))
+	g.setM(true) // 剰余 = 剰余 × 2 + C(バンクは 8 ビットで回して、溢れを C に)
+	g.emit("LDA", asm.StackRel(1))
+	g.emit("ROL", asm.A)
+	g.emit("STA", asm.StackRel(1))
+	g.setM(false)
+	g.emit("LDA", asm.StackRel(3))
+	g.emit("ROL", asm.A)
+	g.emit("STA", asm.StackRel(3))
+	g.setM(true)
+	g.emit("BCS", asm.Branch(".d24_sub")) // 25 ビット目があれば必ず引ける
+	g.setM(false)
+	g.emit("LDA", asm.StackRel(3)) // 剰余 >= 除数 か(バンク → 下位の順に比べる)
+	g.emit("CMP", asm.StackRel(11))
+	g.setM(true)
+	g.emit("BNE", asm.Branch(".d24_dec"))
+	g.emit("LDA", asm.StackRel(1))
+	g.emit("CMP", asm.StackRel(9))
+	g.a.Label(".d24_dec")
+	g.emit("BCC", asm.Branch(".d24_keep"))
+	g.a.Label(".d24_sub")
+	g.emit("LDA", asm.StackRel(1)) // 剰余 -= 除数
+	g.op("SEC")
+	g.emit("SBC", asm.StackRel(9))
+	g.emit("STA", asm.StackRel(1))
+	g.setM(false)
+	g.emit("LDA", asm.StackRel(3))
+	g.emit("SBC", asm.StackRel(11))
+	g.emit("STA", asm.StackRel(3))
+	g.setM(true)
+	g.emit("LDA", asm.StackRel(5)) // 商のビットを立てる
+	g.emit("ORA", asm.I16(1))
+	g.emit("STA", asm.StackRel(5))
+	g.a.Label(".d24_keep")
+	g.op("DEX")
+	g.emit("BNE", asm.Branch(".d24_l"))
+	g.emit("LDA", asm.StackRel(7))
+	g.emit("AND", asm.I16(0x00FF))
+	g.emit("STA", asm.Dir(zpFarBank))
+	g.op("PLX") // 剰余の下位
+	g.op("PLY") // 剰余のバンク(上位バイトは不定)
+	g.op("PLA") // 商の下位
+	g.emit("STA", asm.Dir(zpTmp))
+	g.op("PLA")
+	g.op("PLA")
+	g.op("PLA")
+	g.emit("LDA", asm.Dir(zpTmp))
 	g.emit("RTL", asm.None)
 }

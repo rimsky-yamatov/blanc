@@ -386,10 +386,12 @@ fn main() {
 	r.expectVars(map[string]int{"a": 113, "b": 122, "c": 1})
 }
 
-func TestUnsupportedFeaturesAreReported(t *testing.T) {
-	cases := []struct{ name, src string }{
-		{"asm", "fn main() {\n asm { nop }\n}\n"},
-		{"farstore", "wram far u8[4] t\nstruct H { far *u8 p }\nwram H[2] hs\nfn main() { u8 i = 1\n hs[i].p = &t[0] }\n"},
+// コード生成の段階で見つかるエラー(asm の誤りなど)は、誤った ROM を出さずに報告される。
+func TestCodegenErrorsAreReported(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"asm-mnemonic", "fn main() {\n asm { foo $20 }\n}\n", "不明な命令"},
+		{"asm-label", "fn main() {\n asm { bra @nowhere }\n}\n", "nowhere"},
+		{"asm-mode", "fn main() {\n asm { sta #1 }\n}\n", "即値を取れません"},
 	}
 	for _, c := range cases {
 		f, _ := parser.ParseFile("main.blc", []byte(c.src))
@@ -400,10 +402,10 @@ func TestUnsupportedFeaturesAreReported(t *testing.T) {
 		}
 		res, cerrs := Compile(info, m)
 		if res != nil || len(cerrs) == 0 {
-			t.Errorf("%s: 未対応なのにコンパイルが成功しました", c.name)
+			t.Errorf("%s: エラーなのにコンパイルが成功しました", c.name)
 			continue
 		}
-		if msg := cerrs[0].Error(); !contains(msg, "コード生成が未対応です") {
+		if msg := cerrs[0].Error(); !contains(msg, c.want) {
 			t.Errorf("%s: エラーメッセージ: %v", c.name, msg)
 		}
 	}
