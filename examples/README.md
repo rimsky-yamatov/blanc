@@ -19,3 +19,6 @@
 | [modules](modules) | 3 ファイルに分けたプログラム | 複数モジュール、`モジュール名.名前` |
 | [banks](banks) | 2 つのマップを切り替える | `embed`、`@bank`、`wram far`、RLE 展開 |
 | [inline_asm](inline_asm) | フェードインとモザイク | `asm { }`、割り込み禁止区間 |
+| [tetris](tetris) | テトリス(落下・回転・ライン消去・スコア) | タイルマップの影と `dma.vram`、自作タイルとパレット、`u24`、`rom` の表、xorshift |
+
+tetris の `tools/record.mjs` は、ボットに遊ばせて動画にするスクリプトです(手順はファイルの先頭)。

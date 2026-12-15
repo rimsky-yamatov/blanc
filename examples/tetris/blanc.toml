@@ -1,0 +1,9 @@
+[package]
+name    = "tetris"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC TETRIS"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"

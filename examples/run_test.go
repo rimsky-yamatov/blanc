@@ -258,3 +258,34 @@ func TestExampleInlineAsm(t *testing.T) {
 		t.Error("何も表示されていません(フェードインが終わっていない)")
 	}
 }
+
+// tetris:ハードドロップで図形が底に落ちて固定され、次の図形が出てくる。
+func TestExampleTetris(t *testing.T) {
+	const UP = 0x0800
+	rom := buildExample(t, "tetris")
+	r0 := emutest.Run(t, rom, startupFrames+20)
+	if row := tilemapRow(r0, 1); !strings.Contains(row, "BLANC TETRIS") {
+		t.Errorf("1 行目 = %q", row)
+	}
+	// 壁(タイル 1)とブロック(タイル 2)。落下中の図形がフィールドの上のほうにある
+	blocks := func(r *emutest.Result, from, to int) int {
+		n := 0
+		for y := from; y < to; y++ {
+			n += strings.Count(tilemapRow(r, y)[11:21], "\x02")
+		}
+		return n
+	}
+	if n := blocks(r0, 4, 24); n != 4 {
+		t.Errorf("落下中の図形のブロック数 = %d", n)
+	}
+	if n := blocks(r0, 20, 24); n != 0 {
+		t.Errorf("最初から底にブロックがある: %d", n)
+	}
+	r1 := emutest.Run(t, rom, startupFrames+60, emutest.JoyEvent{Frame: startupFrames + 25, Mask: UP}, emutest.JoyEvent{Frame: startupFrames + 27, Mask: 0})
+	if n := blocks(r1, 20, 24); n != 4 {
+		t.Errorf("ハードドロップ後、底(4 行)のブロック数 = %d, want 4\n%s", n, tilemapRow(r1, 23))
+	}
+	if n := blocks(r1, 4, 24); n != 8 {
+		t.Errorf("固定した図形と次の図形で 8 ブロックのはず: %d", n)
+	}
+}

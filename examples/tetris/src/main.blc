@@ -1,0 +1,412 @@
+// tetris: Blanc で書いたテトリス。
+//
+// 見どころ
+//   - タイルマップを WRAM に「影」として持ち、毎フレーム VBlank に DMA で VRAM へ送る(dma.vram)
+//   - 自作のタイル(壁とブロック)とパレットを VRAM / CGRAM に送る(dma.vram / dma.cgram)
+//   - rom の表(図形・落下速度・タイル・パレット)を、実行時の添字で読む
+//   - u24 のスコア(割り算と剰余で桁に分ける)、乱数(xorshift)
+//   - 衝突判定・ライン消去・回転(壁際の簡単なキック)
+//
+// 操作:十字キー左右 = 移動、下 = ソフトドロップ、上 = ハードドロップ、
+//       A / B = 右 / 左回転、START = 一時停止(ゲームオーバー後は再開始)
+
+use ppu, dma, joy
+
+const u8 FX = 11              // フィールドの左端(タイル座標)
+const u8 FY = 4               // フィールドの上端
+const u8 MAP_ROWS = 28        // 画面に見えるタイルマップの行数
+
+// 7 種類 × 4 回転 × 4 マス × (x, y)。4×4(I と O)または 3×3 の枠の中の座標
+rom i8[] SHAPES = [
+  0, 1, 1, 1, 2, 1, 3, 1, 2, 0, 2, 1, 2, 2, 2, 3, 3, 2, 2, 2, 1, 2, 0, 2, 1, 3, 1, 2, 1, 1, 1, 0,   // I
+  1, 0, 2, 0, 1, 1, 2, 1, 1, 0, 2, 0, 1, 1, 2, 1, 1, 0, 2, 0, 1, 1, 2, 1, 1, 0, 2, 0, 1, 1, 2, 1,   // O
+  1, 0, 0, 1, 1, 1, 2, 1, 2, 1, 1, 0, 1, 1, 1, 2, 1, 2, 2, 1, 1, 1, 0, 1, 0, 1, 1, 2, 1, 1, 1, 0,   // T
+  1, 0, 2, 0, 0, 1, 1, 1, 2, 1, 2, 2, 1, 0, 1, 1, 1, 2, 0, 2, 2, 1, 1, 1, 0, 1, 0, 0, 1, 2, 1, 1,   // S
+  0, 0, 1, 0, 1, 1, 2, 1, 2, 0, 2, 1, 1, 1, 1, 2, 2, 2, 1, 2, 1, 1, 0, 1, 0, 2, 0, 1, 1, 1, 1, 0,   // Z
+  0, 0, 0, 1, 1, 1, 2, 1, 2, 0, 1, 0, 1, 1, 1, 2, 2, 2, 2, 1, 1, 1, 0, 1, 0, 2, 1, 2, 1, 1, 1, 0,   // J
+  2, 0, 0, 1, 1, 1, 2, 1, 2, 2, 1, 0, 1, 1, 1, 2, 0, 2, 2, 1, 1, 1, 0, 1, 0, 0, 1, 2, 1, 1, 1, 0,   // L
+]
+
+// レベルごとの落下間隔(フレーム数)
+rom u8[] SPEED = [48, 43, 38, 33, 28, 23, 18, 13, 8, 6, 5]
+
+// ライン消去の基本点(1〜4 ライン)
+rom u16[] LINE_POINTS = [0, 40, 100, 300, 1200]
+
+// タイル 1 = 壁、タイル 2 = ブロック(2bpp:1 行 2 バイト)
+rom u8[] TILES = [
+  0xFF, 0xFF, 0x91, 0xFF, 0xA3, 0xFF, 0xC5, 0xFF, 0x89, 0xFF, 0x91, 0xFF, 0xA3, 0xFF, 0xFF, 0xFF,
+  0xFF, 0x00, 0x81, 0x7F, 0x81, 0x7F, 0x81, 0x7F, 0x81, 0x7F, 0x81, 0x7F, 0x81, 0x7F, 0xFF, 0x7F
+]
+
+// パレット 0〜7(各 4 色 × 2 バイト、BGR555)。0 = 文字と壁、1〜7 = I O T S Z J L
+rom u8[] PALETTES = [
+  0x00, 0x00, 0xFF, 0x7F, 0x52, 0x52, 0x08, 0x29,
+  0x00, 0x00, 0xEB, 0x7F, 0x80, 0x73, 0x80, 0x31,
+  0x00, 0x00, 0xFF, 0x2F, 0x9E, 0x03, 0x8D, 0x01,
+  0x00, 0x00, 0x5F, 0x7E, 0xF6, 0x6C, 0x6A, 0x30,
+  0x00, 0x00, 0xF2, 0x4B, 0x47, 0x1F, 0x63, 0x0D,
+  0x00, 0x00, 0x3F, 0x46, 0xDC, 0x18, 0x4C, 0x08,
+  0x00, 0x00, 0xD2, 0x7E, 0x67, 0x79, 0xA3, 0x34,
+  0x00, 0x00, 0xDF, 0x3F, 0x5F, 0x0E, 0x0E, 0x05
+]
+
+wram u8[2048] map             // タイルマップの影(1 マス 2 バイト:タイル番号、属性)
+wram u8[200]  board           // 積まれたブロック(0 = 空、1〜7 = 種類 + 1)
+
+wram u8   kind                // 落下中の図形(0〜6)
+wram u8   rot                 // 回転(0〜3)
+wram i16  px                  // 落下中の図形の枠の左上(フィールド内の座標)
+wram i16  py
+wram u8   next_kind
+wram u16  rng
+wram u24  score
+wram u16  lines
+wram u8   level
+wram u8   fall                // 落下までのフレームカウンタ
+wram u8   das                 // 左右キーの押しっぱなしの時間
+wram u16  prev                // 前のフレームのボタン
+wram bool game_over
+wram bool paused
+wram bool stats_dirty
+wram u8[8] cell_text
+
+// ===== 乱数 =====
+
+fn random7() -> u8 {
+  rng ^= rng << 7
+  rng ^= rng >> 9
+  rng ^= rng << 8
+  return u8((rng >> 4) % 7)
+}
+
+// ===== タイルマップ =====
+
+fn put(u8 x, u8 y, u8 tile, u8 pal) {
+  u16 i = (u16(y) * 32 + u16(x)) * 2
+  map[i] = tile
+  map[i + 1] = pal << 2
+}
+
+fn text(u8 x, u8 y, far *u8 s) {
+  u8 i = 0
+  while s[i] != 0 {
+    put(x + i, y, s[i], 0)
+    i += 1
+  }
+}
+
+fn number(u8 x, u8 y, u24 v, u8 digits) {
+  u8 i = digits
+  while i > 0 {
+    i -= 1
+    put(x + i, y, 0x30 + u8(v % 10), 0)
+    v = v / 10
+  }
+}
+
+// フィールドの 1 マスを board の内容で描く
+fn put_cell(u8 cx, u8 cy) {
+  u8 v = board[u16(cy) * 10 + u16(cx)]
+  if v == 0 {
+    put(FX + cx, FY + cy, 0, 0)
+  } else {
+    put(FX + cx, FY + cy, 2, v)
+  }
+}
+
+fn paint_board() {
+  u8 x
+  u8 y
+  for y in 0..20 {
+    for x in 0..10 {
+      put_cell(x, y)
+    }
+  }
+}
+
+fn draw_frame() {
+  u8 i
+  for i in 0..21 {
+    put(FX - 1, FY + i, 1, 0)
+    put(FX + 10, FY + i, 1, 0)
+  }
+  for i in 0..12 {
+    put(FX - 1 + i, FY + 20, 1, 0)
+  }
+}
+
+fn draw_stats() {
+  number(1, 6, score, 6)
+  number(1, 10, u24(lines), 4)
+  number(1, 14, u24(level), 2)
+  stats_dirty = false
+}
+
+// ===== 図形 =====
+
+// 図形 k を回転 r で、枠の左上 (x, y) に置いたときの i 番目のマスの座標
+fn cell_x(u8 k, u8 r, u8 i, i16 x) -> i16 {
+  return x + i16(SHAPES[u16(k) * 32 + u16(r) * 8 + u16(i) * 2])
+}
+
+fn cell_y(u8 k, u8 r, u8 i, i16 y) -> i16 {
+  return y + i16(SHAPES[u16(k) * 32 + u16(r) * 8 + u16(i) * 2 + 1])
+}
+
+fn collides(u8 k, u8 r, i16 x, i16 y) -> bool {
+  u8 i
+  for i in 0..4 {
+    i16 cx = cell_x(k, r, i, x)
+    i16 cy = cell_y(k, r, i, y)
+    if cx < 0 || cx >= 10 || cy >= 20 { return true }
+    if cy >= 0 && board[u16(cy) * 10 + u16(cx)] != 0 { return true }
+  }
+  return false
+}
+
+// 落下中の図形を描く(show = false なら board の内容に戻して消す)
+fn paint_piece(bool show) {
+  u8 i
+  for i in 0..4 {
+    i16 cx = cell_x(kind, rot, i, px)
+    i16 cy = cell_y(kind, rot, i, py)
+    if cy >= 0 {
+      if show {
+        put(FX + u8(cx), FY + u8(cy), 2, kind + 1)
+      } else {
+        put_cell(u8(cx), u8(cy))
+      }
+    }
+  }
+}
+
+// 次の図形の表示(右側の 4×4)
+fn paint_next() {
+  u8 x
+  u8 y
+  u8 i
+  for y in 0..4 {
+    for x in 0..4 {
+      put(24 + x, 7 + y, 0, 0)
+    }
+  }
+  for i in 0..4 {
+    put(24 + u8(cell_x(next_kind, 0, i, 0)), 7 + u8(cell_y(next_kind, 0, i, 0)), 2, next_kind + 1)
+  }
+}
+
+fn spawn() {
+  kind = next_kind
+  next_kind = random7()
+  rot = 0
+  px = 3
+  py = 0
+  fall = 0
+  paint_next()
+  if collides(kind, rot, px, py) {
+    game_over = true
+    text(11, 10, "GAME OVER")
+    text(10, 12, "PRESS START")
+  }
+  paint_piece(true)
+}
+
+fn new_game() {
+  u8 i
+  u16 n
+  for n in 0..200 { board[n] = 0 }
+  score = 0
+  lines = 0
+  level = 0
+  das = 0
+  game_over = false
+  paused = false
+  stats_dirty = true
+  paint_board()
+  next_kind = random7()
+  spawn()
+}
+
+// ===== ライン消去 =====
+
+fn clear_lines() -> u8 {
+  u8 cleared = 0
+  u8 r = 19
+  u8 c
+  u8 y
+  loop {
+    bool full = true
+    for c in 0..10 {
+      if board[u16(r) * 10 + u16(c)] == 0 { full = false }
+    }
+    if full {
+      y = r
+      while y > 0 {
+        for c in 0..10 {
+          board[u16(y) * 10 + u16(c)] = board[u16(y - 1) * 10 + u16(c)]
+        }
+        y -= 1
+      }
+      for c in 0..10 { board[u16(c)] = 0 }
+      cleared += 1
+    } else {
+      if r == 0 { break }
+      r -= 1
+    }
+  }
+  return cleared
+}
+
+fn lock_piece() {
+  u8 i
+  for i in 0..4 {
+    i16 cx = cell_x(kind, rot, i, px)
+    i16 cy = cell_y(kind, rot, i, py)
+    if cy >= 0 { board[u16(cy) * 10 + u16(cx)] = kind + 1 }
+  }
+  u8 n = clear_lines()
+  if n > 0 {
+    score += u24(LINE_POINTS[n]) * u24(level + 1)
+    lines += u16(n)
+    level = u8(lines / 10)
+    if level > 10 { level = 10 }
+    paint_board()
+  }
+  stats_dirty = true
+  spawn()
+}
+
+// ===== 操作 =====
+
+fn try_move(i16 dx) -> bool {
+  if collides(kind, rot, px + dx, py) { return false }
+  paint_piece(false)
+  px += dx
+  paint_piece(true)
+  return true
+}
+
+fn try_rotate(u8 dir) {
+  u8 nr = (rot + dir) & 3
+  i16 kicks = 0
+  u8 t
+  for t in 0..3 {
+    if t == 1 { kicks = -1 }
+    if t == 2 { kicks = 1 }
+    if !collides(kind, nr, px + kicks, py) {
+      paint_piece(false)
+      rot = nr
+      px += kicks
+      paint_piece(true)
+      return
+    }
+  }
+}
+
+// 1 段落とす。着地していたら固定する
+fn step_down() {
+  if collides(kind, rot, px, py + 1) {
+    lock_piece()
+  } else {
+    paint_piece(false)
+    py += 1
+    paint_piece(true)
+  }
+}
+
+fn hard_drop() {
+  while !collides(kind, rot, px, py + 1) {
+    paint_piece(false)
+    py += 1
+    score += 2
+    paint_piece(true)
+  }
+  stats_dirty = true
+  lock_piece()
+}
+
+fn handle_input() {
+  u16 now = joy.state(0)
+  u16 pressed = now & ~prev
+  prev = now
+
+  if (pressed & joy.START) != 0 {
+    if game_over {
+      new_game()
+    } else {
+      paused = !paused
+      if paused {
+        text(13, 10, "PAUSE")
+      } else {
+        text(13, 10, "     ")
+        paint_board()
+        paint_piece(true)
+      }
+    }
+    return
+  }
+  if game_over || paused { return }
+
+  if (pressed & joy.A) != 0 { try_rotate(1) }
+  if (pressed & joy.B) != 0 { try_rotate(3) }
+  if (pressed & joy.UP) != 0 {
+    hard_drop()
+    return
+  }
+
+  // 左右:押した瞬間に動き、押し続けると 10 フレーム後から 3 フレームごとに動く
+  bool left = (now & joy.LEFT) != 0
+  bool right = (now & joy.RIGHT) != 0
+  if left || right {
+    das += 1
+    if (pressed & (joy.LEFT | joy.RIGHT)) != 0 || das >= 10 {
+      if left { try_move(-1) } else { try_move(1) }
+      if das >= 10 { das = 7 }
+    }
+  } else {
+    das = 0
+  }
+
+  // 落下
+  u8 limit = SPEED[level]
+  if (now & joy.DOWN) != 0 && limit > 2 { limit = 2 }
+  fall += 1
+  if fall >= limit {
+    fall = 0
+    step_down()
+    if (now & joy.DOWN) != 0 {
+      score += 1
+      stats_dirty = true
+    }
+  }
+}
+
+fn main() {
+  ppu.mode(0)
+  dma.vram(8, far *u8(&TILES[0]), 32)
+  dma.cgram(0, far *u8(&PALETTES[0]), 64)
+
+  u16 i
+  for i in 0..2048 { map[i] = 0 }
+  draw_frame()
+  text(12, 1, "BLANC TETRIS")
+  text(1, 5, "SCORE")
+  text(1, 9, "LINES")
+  text(1, 13, "LEVEL")
+  text(23, 5, "NEXT")
+  text(2, 26, "A/B:ROTATE UP:DROP DOWN:SOFT")
+  text(2, 27, "START:PAUSE")
+
+  rng = 0xACE1
+  prev = 0
+  new_game()
+  ppu.screen_on()
+
+  loop {
+    wait_vblank()
+    dma.vram(0x0400, far *u8(&map[0]), 1792)
+    if stats_dirty { draw_stats() }
+    handle_input()
+  }
+}
