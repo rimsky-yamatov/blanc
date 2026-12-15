@@ -174,7 +174,7 @@ func (g *gen) builtinCall(o *check.Object, e *ast.CallExpr) {
 	case "joy.held":
 		g.joyHeld(e)
 	default:
-		g.unsupported(e.P, "%s(この標準モジュールの関数は次の段階で対応します)", name)
+		g.unsupported(e.P, "標準関数 %s", name)
 	}
 }
 
