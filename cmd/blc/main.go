@@ -106,10 +106,12 @@ var helps = map[string]string{
 `,
 	"run": `blc run [--port 番号] [--no-open] [--watch] [ディレクトリ]
 
-ビルドしてローカル HTTP サーバーを起動し、同梱のエミュレータでブラウザ実行します。
+ビルドしてローカル HTTP サーバー(127.0.0.1)を起動し、同梱のエミュレータ(LakeSnes)でブラウザ実行します。
+操作: 方向キー / Z = B / X = A / A = Y / S = X / Q = L / W = R / Enter = Start / Shift = Select
+      P = 一時停止、R = リセット、F = 全画面(ゲームパッドも使えます)
   --port      サーバーのポート番号(既定 8080)
   --no-open   ブラウザを自動で開かない
-  --watch     ソースの保存時に自動でリビルドしてページを再読み込みする
+  --watch     ソースの保存時に自動でリビルドしてページを再読み込みする(ビルドエラーはページに表示)
 `,
 	"ast": `blc ast <ファイル>
 
@@ -275,25 +277,6 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	return buildPackage(pkg, stdout, stderr)
-}
-
-func cmdRun(args []string, stdout, stderr io.Writer) error {
-	fs := newFlagSet("run", stderr)
-	port := fs.Int("port", 8080, "サーバーのポート番号")
-	noOpen := fs.Bool("no-open", false, "ブラウザを自動で開かない")
-	watch := fs.Bool("watch", false, "保存時に自動でリビルドする")
-	if err := fs.Parse(args); err != nil {
-		return exitError{2}
-	}
-	_, _, _ = port, noOpen, watch
-	pkg, err := loadPackage(fs.Arg(0), stderr)
-	if err != nil {
-		return err
-	}
-	if err := buildPackage(pkg, stdout, stderr); err != nil {
-		return err
-	}
-	return errors.New("blc run はまだ実装されていません(ROM 生成の後に実装します)")
 }
 
 func cmdAST(args []string, stdout, stderr io.Writer) error {

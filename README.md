@@ -37,7 +37,7 @@ fn main() {
 | `blc new` / `blc init` | ✅ |
 | 型検査(型の規則・定数畳み込み・再帰と割り込み競合の検出・メモリ上限) | ✅ |
 | 65816 コード生成・ROM 出力(`blc build`) | ✅ 言語仕様のすべてに対応(下記) |
-| ブラウザ実行(`blc run`、LakeSnes の WASM 版を同梱予定) | ⏳ |
+| ブラウザ実行(`blc run`、LakeSnes の WASM 版を同梱) | ✅ |
 | 標準モジュール | ✅ `ppu` `dma` `joy` |
 
 `blc build` は型検査のあと ROM(`build/<名前>.sfc`)を出力します。言語仕様のすべてに対応しています:
@@ -67,7 +67,7 @@ go install github.com/rimsky-yamatov/blanc/cmd/blc@latest
 blc new mygame     # パッケージを作る
 cd mygame
 blc build          # build/mygame.sfc を出力する
-blc run            # ブラウザのエミュレータで実行する
+blc run            # ビルドして、ブラウザのエミュレータで実行する(--watch で保存時に自動リビルド)
 ```
 
 パッケージの構成:
