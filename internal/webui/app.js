@@ -5,7 +5,6 @@ const $ = (id) => document.getElementById(id);
 const canvas = $('canvas'), ctx = canvas.getContext('2d');
 canvas.width = WIDTH; canvas.height = ROWS;
 const image = ctx.createImageData(WIDTH, ROWS);
-const out32 = new Uint32Array(image.data.buffer);
 
 let emu = null, mem = null, running = true, version = -1, romLoaded = false;
 
@@ -40,8 +39,8 @@ async function loadRom() {
 
 // ---- 描画 ----
 function draw() {
-  const px = new Uint32Array(emu.memory.buffer, emu.blanc_pixels() + TOP * WIDTH * 4, WIDTH * ROWS);
-  for (let i = 0; i < px.length; i++) out32[i] = px[i] | 0xFF000000; // 先頭バイトの X を不透明にする
+  // エミュレータが RGBA(アルファは 255)で渡す。wasm のメモリは増えると場所が変わるので、毎回取り直す
+  image.data.set(new Uint8Array(emu.memory.buffer, emu.blanc_pixels() + TOP * WIDTH * 4, WIDTH * ROWS * 4));
   ctx.putImageData(image, 0, 0);
 }
 

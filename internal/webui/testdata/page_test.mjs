@@ -46,6 +46,9 @@ else {
   let lit = 0;
   for (let i = 0; i < last.length; i += 4) if (last[i] | last[i + 1] | last[i + 2]) lit++;
   if (lit < 500) fail('描かれた点が少ない: ' + lit);
+  let white = 0;
+  for (let i = 0; i < last.length; i += 4) if (last[i] > 200 && last[i + 1] > 200 && last[i + 2] > 200) white++;
+  if (white < 200) fail('白い文字が白く描かれていない(色の並びが違う?): ' + white);
   if (last[3] !== 255) fail('アルファが不透明でない');
   console.log('描画 ' + puts.length + ' 回、点灯 ' + lit + ' 画素');
 }
