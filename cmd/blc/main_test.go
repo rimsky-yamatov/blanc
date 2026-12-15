@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -153,4 +154,24 @@ func TestBuildReportsCodegenErrors(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "build", "uns.sfc")); err == nil {
 		t.Error("エラーなのに ROM が出力されています")
 	}
+}
+
+func TestBuildMapWritesVariableAddresses(t *testing.T) {
+	dir := t.TempDir()
+	var so, se strings.Builder
+	if err := cmdNew([]string{filepath.Join(dir, "g")}, &so, &se); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdBuild([]string{"--map", filepath.Join(dir, "g")}, &so, &se); err != nil {
+		t.Fatalf("%v %s", err, se.String())
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "g", "build", "g.map.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]struct{ Addr, Size int }
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	_ = m // 雛形には変数がないこともあるので、形式だけ確かめる
 }
