@@ -1,7 +1,7 @@
 # Blanc のサンプル
 
 それぞれが独立したパッケージです。ディレクトリに入って `blc build` / `blc run` で動かせます
-(`blc build` は ROM を出力します。`embed` と `asm` を使う banks・inline_asm は未対応です)。
+(`blc build` で、すべて ROM になります)。
 
 上から順に読むと、言語の機能を少しずつ追えるように並べています。
 
