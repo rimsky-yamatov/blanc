@@ -61,6 +61,13 @@ Go 1.22 以降が必要です。
 go install github.com/rimsky-yamatov/blanc/cmd/blc@latest
 ```
 
+macOS で実行したときに `dyld: missing LC_UUID load command` と出て異常終了する場合は、cgo を切ってビルドしてください
+(blc は cgo を必要としません。`blc run` の `net` が cgo を使うと、新しい macOS の dyld に拒否されることがあります)。
+
+```
+CGO_ENABLED=0 go install github.com/rimsky-yamatov/blanc/cmd/blc@latest
+```
+
 ## 使い方
 
 ```

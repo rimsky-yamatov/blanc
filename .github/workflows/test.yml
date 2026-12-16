@@ -8,14 +8,22 @@ on:
 jobs:
   test:
     strategy:
+      # どれか 1 つの OS が落ちても、ほかの OS の結果は最後まで見たい
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # cgo を使わない。blc run が net を使うので、cgo 有効だと macOS では外部リンクになり、
+      # 新しい macOS の dyld が「LC_UUID がない」と言ってテストの実行ファイルを拒否する
+      CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.22"
+          # 依存パッケージがなく go.sum がないので、go.mod をキャッシュの鍵にする
+          cache-dependency-path: go.mod
       - name: gofmt
         if: runner.os == 'Linux'
         run: test -z "$(gofmt -l .)"
