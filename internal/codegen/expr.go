@@ -318,9 +318,22 @@ func (g *gen) shift(e *ast.BinaryExpr, sc scalar) {
 	switch {
 	case e.Op == token.SHL && n >= bits, e.Op == token.SHR && !sc.signed && n >= bits:
 		g.emit("LDA", g.imm(0, wide))
+	case e.Op == token.SHL && wide && n >= 8:
+		// 8 ビット以上の左シフトは、バイトの入れ替え(XBA)で済ませる
+		g.op("XBA")
+		g.emit("AND", asm.I16(0xFF00))
+		for i := int64(8); i < n; i++ {
+			g.emit("ASL", asm.A)
+		}
 	case e.Op == token.SHL:
 		for i := int64(0); i < n; i++ {
 			g.emit("ASL", asm.A)
+		}
+	case !sc.signed && wide && n >= 8:
+		g.op("XBA")
+		g.emit("AND", asm.I16(0x00FF))
+		for i := int64(8); i < n; i++ {
+			g.emit("LSR", asm.A)
 		}
 	case !sc.signed:
 		for i := int64(0); i < n; i++ {

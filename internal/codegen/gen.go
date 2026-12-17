@@ -16,12 +16,18 @@ type loop struct{ brk, cont string }
 // gen はコード生成の状態。コードとデータは、既定ではバンク 0($00:8000〜)に出力する。
 // @bank(n) を付けた関数と rom データは、バンク n($0n:8000〜)に出力する。
 type gen struct {
-	info   *check.Info
-	lay    *Layout
-	a      *asm.Asm // いま出力している領域(バンクごとに 1 つ)
-	banks  map[int]*asm.Asm
-	assets func(path string) ([]byte, error)
-	errs   []error
+	info    *check.Info
+	lay     *Layout
+	a       *asm.Asm // いま出力している領域(バンクごとに 1 つ)
+	banks   map[int]*asm.Asm
+	assets  func(path string) ([]byte, error)
+	listing bool
+
+	// 分岐の緩和:条件分岐とジャンプは、まず 16 ビット相対の長い形(反転した短い分岐 + BRL)で出し、
+	// 前のパスで距離を測って届くと分かったものを、2 回目以降のパスで短い分岐にする。
+	relax []bool     // 前のパスの結果:分岐 n(出力順)を短くしてよいか
+	sites []jumpSite // このパスで出した分岐
+	errs  []error
 
 	m16      bool // いま A が 16 ビットか(コンパイラの静的な追跡)
 	nlabel   int
@@ -49,6 +55,7 @@ func (g *gen) asmFor(bank int) *asm.Asm {
 		return a
 	}
 	a := asm.New(uint32(bank)<<16 | 0x8000)
+	a.Trace = g.listing
 	a.Extern = func(name string) (uint32, bool) {
 		for _, o := range g.banks {
 			if v, ok := o.Address(name); ok {
@@ -103,7 +110,48 @@ func (g *gen) place(label string) {
 // jmp は無条件ジャンプ。BRL(16 ビット相対)なので、バンク内のどこへでも届く。
 func (g *gen) jmp(label string) {
 	g.canon()
+	if g.site(label, 3) {
+		g.emit("BRA", asm.Branch(label))
+		return
+	}
 	g.emit("BRL", asm.BranchLong(label))
+}
+
+// jumpSite は出力した分岐の記録(長い形のサイズ long バイト)。
+type jumpSite struct {
+	a      *asm.Asm
+	pc     uint32
+	target string
+	short  bool // 短い形で出した
+}
+
+// site は分岐を記録して、短い形で出すべきなら true を返す。
+func (g *gen) site(target string, long int) bool {
+	n := len(g.sites)
+	short := n < len(g.relax) && g.relax[n]
+	g.sites = append(g.sites, jumpSite{a: g.a, pc: g.a.PC(), target: target, short: short})
+	return short
+}
+
+// nextRelax は、このパスで測った距離から、短くできる分岐の集合を返す(前のパスで短くしたものは保つ)。
+// 短くするとコードは縮むだけなので、いったん届くと分かった分岐は、縮んだあとも届く。
+func (g *gen) nextRelax() (relax []bool, changed bool) {
+	relax = make([]bool, len(g.sites))
+	for i, s := range g.sites {
+		if s.short {
+			relax[i] = true
+			continue
+		}
+		tgt, ok := s.a.Address(s.target)
+		if !ok {
+			continue
+		}
+		if d := int(tgt) - int(s.pc+2); d >= -128 && d <= 127 {
+			relax[i] = true
+			changed = true
+		}
+	}
+	return relax, changed
 }
 
 // invert は条件分岐の反転。
@@ -115,6 +163,10 @@ var invert = map[string]string{
 // jcc は条件分岐。反転した短い分岐で BRL を飛び越える形にして、分岐距離の制限をなくす。
 func (g *gen) jcc(mn string, label string) {
 	g.canon()
+	if g.site(label, 5) {
+		g.emit(mn, asm.Branch(label))
+		return
+	}
 	skip := g.label("skip")
 	g.emit(invert[mn], asm.Branch(skip))
 	g.emit("BRL", asm.BranchLong(label))

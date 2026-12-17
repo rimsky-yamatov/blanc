@@ -154,6 +154,9 @@ func (g *gen) assign(s *ast.AssignStmt) {
 		g.compoundOnce(s, compoundOps[s.Op])
 		return
 	}
+	if g.rmwDirect(s) {
+		return
+	}
 	bin := &ast.BinaryExpr{P: s.P, Op: compoundOps[s.Op], X: s.LHS, Y: s.RHS}
 	g.info.Types[bin] = g.info.Types[s.LHS]
 	g.storeTo(s.LHS, bin)
@@ -261,4 +264,40 @@ func (g *gen) compoundOnce(s *ast.AssignStmt, op token.Kind) {
 			g.tempFree()
 		}
 	}
+}
+
+// rmwDirect は、`場所 op= 値`(op は + - & | ^、値は定数か静的な変数)で、場所が添字やポインタを
+// 含むとき、場所の計算を 1 回だけにして、読む → 演算 → 書くを同じ場所に行う。
+// (一般の経路は `場所 = 場所 op 値` として、場所を読むときと書くときの 2 回計算する)
+func (g *gen) rmwDirect(s *ast.AssignStmt) bool {
+	op := compoundOps[s.Op]
+	mn, ok := arithOps[op]
+	if !ok {
+		return false
+	}
+	l, ok := g.resolve(s.LHS)
+	if !ok || l.simple() {
+		return false
+	}
+	sc, ok := scalarOf(l.typ)
+	if !ok || sc.size == 3 {
+		return false
+	}
+	wide := sc.wide()
+	rhs, ok := g.direct(s.RHS, wide)
+	if !ok {
+		return false
+	}
+	acc := g.prepare(l)
+	g.setM(wide)
+	g.emit("LDA", g.operand(acc, 0))
+	switch op {
+	case token.PLUS:
+		g.op("CLC")
+	case token.MINUS:
+		g.op("SEC")
+	}
+	g.emit(mn, rhs)
+	g.emit("STA", g.operand(acc, 0))
+	return true
 }
