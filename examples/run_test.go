@@ -289,3 +289,27 @@ func TestExampleTetris(t *testing.T) {
 		t.Errorf("固定した図形と次の図形で 8 ブロックのはず: %d", n)
 	}
 }
+
+// cube:ワイヤーフレームのキューブが描かれ、回って、A ボタンで止まる。
+func TestExampleCube(t *testing.T) {
+	const A = 0x0080 // joy.A(JOY1 レジスタの bit 7)
+	rom := buildExample(t, "cube")
+	r0 := emutest.Run(t, rom, startupFrames+30)
+	if row := tilemapRow(r0, 2); !strings.Contains(row, "ROTATING CUBE") {
+		t.Errorf("2 行目 = %q", row)
+	}
+	if r0.LitAll() < 100 {
+		t.Errorf("キューブが描かれていません(点灯 %d)", r0.LitAll())
+	}
+	r1 := emutest.Run(t, rom, startupFrames+60)
+	if string(r0.Frame) == string(r1.Frame) {
+		t.Error("回っていません")
+	}
+	// A ボタンで止まる:止めたあと、さらに待っても画面が変わらない
+	press := []emutest.JoyEvent{{Frame: startupFrames + 20, Mask: A}, {Frame: startupFrames + 24, Mask: 0}}
+	s1 := emutest.Run(t, rom, startupFrames+60, press...)
+	s2 := emutest.Run(t, rom, startupFrames+120, press...)
+	if string(s1.Frame) != string(s2.Frame) {
+		t.Error("A ボタンで止まっていません")
+	}
+}

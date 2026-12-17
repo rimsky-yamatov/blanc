@@ -1,0 +1,9 @@
+[package]
+name    = "cube"
+version = "0.1.0"
+
+[rom]
+title   = "BLANC CUBE"
+mapping = "lorom"
+size    = "1mbit"
+region  = "ntsc"
