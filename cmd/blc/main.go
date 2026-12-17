@@ -100,12 +100,13 @@ var helps = map[string]string{
 カレントディレクトリをパッケージにします。名前を省略するとディレクトリ名を使います。
 既にある src/main.blc は上書きしません。
 `,
-	"build": `blc build [--release] [--map] [ディレクトリ]
+	"build": `blc build [--release] [--map] [--listing] [ディレクトリ]
 
 パッケージをコンパイルして build/<名前>.sfc を出力します。
 ディレクトリを省略すると、カレントディレクトリから上へ blanc.toml を探します。
   --release   最適化を有効にする(将来用に予約)
   --map       変数のアドレス表 build/<名前>.map.json も出力する(デバッグ・自動テスト用)
+  --listing   生成した命令の一覧 build/<名前>.lst も出力する(コード生成の確認用)
 `,
 	"run": `blc run [--port 番号] [--no-open] [--watch] [ディレクトリ]
 
@@ -244,16 +245,21 @@ func checkPackage(pkg *project.Package, stderr io.Writer) (*check.Info, error) {
 
 // buildPackage は型検査とコード生成を行い、build/<名前>.sfc を書き出す。
 func buildPackage(pkg *project.Package, stdout, stderr io.Writer) error {
-	return buildPackageMap(pkg, stdout, stderr, false)
+	return buildPackageOpts(pkg, stdout, stderr, false, false)
 }
 
-// buildPackageMap は buildPackage に加えて、writeMap のとき変数のアドレス表も書き出す。
-func buildPackageMap(pkg *project.Package, stdout, stderr io.Writer, writeMap bool) error {
+// buildPackageOpts は buildPackage に加えて、writeMap のとき変数のアドレス表を、
+// writeListing のとき命令の一覧を書き出す。
+func buildPackageOpts(pkg *project.Package, stdout, stderr io.Writer, writeMap, writeListing bool) error {
 	info, err := checkPackage(pkg, stderr)
 	if err != nil {
 		return err
 	}
-	res, errs := codegen.Compile(info, pkg.Manifest, codegen.WithAssets(pkg.ReadAsset))
+	opts := []codegen.Option{codegen.WithAssets(pkg.ReadAsset)}
+	if writeListing {
+		opts = append(opts, codegen.WithListing())
+	}
+	res, errs := codegen.Compile(info, pkg.Manifest, opts...)
 	if len(errs) > 0 {
 		return reportErrors(errs, stderr)
 	}
@@ -263,6 +269,13 @@ func buildPackageMap(pkg *project.Package, stdout, stderr io.Writer, writeMap bo
 	}
 	if err := os.WriteFile(out, res.ROM, 0o644); err != nil {
 		return err
+	}
+	if writeListing {
+		lst := strings.TrimSuffix(out, filepath.Ext(out)) + ".lst"
+		if err := os.WriteFile(lst, []byte(res.Listing), 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(stdout, "%s: 命令の一覧を出力しました\n", lst)
 	}
 	if writeMap {
 		mapPath := strings.TrimSuffix(out, filepath.Ext(out)) + ".map.json"
@@ -284,6 +297,7 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	fs := newFlagSet("build", stderr)
 	release := fs.Bool("release", false, "最適化を有効にする(将来用に予約)")
 	varMap := fs.Bool("map", false, "変数のアドレス表 build/<名前>.map.json も出力する(デバッグ用)")
+	listing := fs.Bool("listing", false, "生成した命令の一覧 build/<名前>.lst も出力する(デバッグ用)")
 	if err := fs.Parse(args); err != nil {
 		return exitError{2}
 	}
@@ -292,7 +306,7 @@ func cmdBuild(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	return buildPackageMap(pkg, stdout, stderr, *varMap)
+	return buildPackageOpts(pkg, stdout, stderr, *varMap, *listing)
 }
 
 func cmdAST(args []string, stdout, stderr io.Writer) error {

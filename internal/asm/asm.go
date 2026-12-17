@@ -3,6 +3,7 @@ package asm
 import (
 	"fmt"
 	"sort"
+	"strings"
 )
 
 // Operand は命令のオペランド。値は数値かラベル(+ 加算値)で指定する。
@@ -123,6 +124,10 @@ type Asm struct {
 	fixups []fixup
 	errs   []error
 
+	// Trace が true のあいだに出力した命令とラベルは、Listing で取り出せる。
+	Trace bool
+	trace []listLine
+
 	// Extern は、この領域にないラベル(別のバンクのラベル)のアドレスを引く。nil なら引かない。
 	Extern func(name string) (uint32, bool)
 }
@@ -149,6 +154,7 @@ func (a *Asm) Label(name string) {
 		return
 	}
 	a.labels[name] = a.PC()
+	a.traceLine(name + ":")
 }
 
 // Address はラベルの CPU アドレスを返す(Finish の前でも、定義済みなら引ける)。
@@ -191,6 +197,7 @@ func (a *Asm) Emit(mn string, op Operand) {
 		return
 	}
 	desc := fmt.Sprintf("%s %s", mn, op.Mode)
+	a.traceLine(strings.TrimSpace(mn + " " + op.String()))
 	start := len(a.buf)
 	a.buf = append(a.buf, opcode)
 	size := op.Mode.OperandSize()
